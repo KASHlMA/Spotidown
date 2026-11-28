@@ -4751,6 +4751,8 @@ function openSettings() {
   $('dj-city').value = djCity
   $('canvas-on').checked = canvasOn
   $('mix-on').checked = mixOn
+  $('net-save-row').hidden = !api.netStream
+  $('net-save').checked = load('netQuality', 'normal') === 'ahorro'
   $('lfm-msg').className = $('gem-msg').className = 'modal-msg'
   $('lfm-key').value = $('gem-key').value = ''
   $('settings-adv').open = false
@@ -4787,6 +4789,7 @@ async function saveSettings() {
 }
 
 $('btn-settings').addEventListener('click', openSettings)
+$('net-save').addEventListener('change', e => save('netQuality', e.target.checked ? 'ahorro' : 'normal'))
 $('mix-on').addEventListener('change', e => {
   mixOn = e.target.checked
   save('mixOn', mixOn)
