@@ -1996,10 +1996,29 @@ function setRight(mode) {
 }
 
 // ── Me gusta ──────────────────────────────────────────────────────────────────
+// ── Canciones de internet en tu biblioteca (catálogo, sin descargar) ──
+let netCat = { version: 1, songs: {} }
+const netSongFromCatalog = (p, m) => ({ ...Online.toSong({ id: p.slice(Online.PREFIX.length), ...m, thumb: m.cover }), mtime: 0 })
+function netKeep(song) {
+  if (!song?.online || netCat.songs[song.path]) return
+  netCat = Online.addToCatalog(netCat, song)
+  api.netCatalogSave(netCat)
+  if (!songByPath.has(song.path)) { allSongs.push(song); songByPath.set(song.path, song); groupsCache = null; refreshLibraryViews() }
+}
+function netForget(song) {
+  if (!song?.online || !netCat.songs[song.path]) return
+  netCat = Online.removeFromCatalog(netCat, song.path)
+  api.netCatalogSave(netCat)
+  allSongs = allSongs.filter(s => s !== song)
+  songByPath.delete(song.path)
+  groupsCache = null
+  refreshLibraryViews()
+}
+
 function toggleLike(song) {
   if (!song) return
   if (likedPaths.has(song.path)) likedPaths.delete(song.path)
-  else likedPaths.add(song.path)
+  else { likedPaths.add(song.path); netKeep(song) }   // una de internet con like se queda en tu biblioteca
   save('liked', [...likedPaths])
   updateLikeButtons()
   if (view.name === 'liked') openCollection(true)
@@ -4385,7 +4404,8 @@ if ('mediaSession' in navigator) {
 async function scanLibrary() {
   setStatus('Cargando biblioteca…')
 
-  const [cache, files] = await Promise.all([api.loadCache(), api.scanMusic()])
+  const [cache, files, cat] = await Promise.all([api.loadCache(), api.scanMusic(), api.netCatalog ? api.netCatalog() : null])
+  if (cat) netCat = cat
   // cache = { version: 1, songs: { path → { title, artist, album, duration, mtime } } }
   // files = [{ path, mtime }]
 
@@ -4416,6 +4436,8 @@ async function scanLibrary() {
       artist: '', album: '', duration: 0, cover: null, lyrics: ''
     }
   })
+  // Las de internet que están en tu biblioteca (sin descargar)
+  for (const [p, m] of Object.entries(netCat.songs)) allSongs.push(prevMap.get(p) || netSongFromCatalog(p, m))
   songByPath  = new Map(allSongs.map(s => [s.path, s]))
   groupsCache = null
   refreshLibraryViews()
@@ -4567,6 +4589,7 @@ function openSongMenu(song, x, y) {
   const items = [
     ['like',  liked ? 'Quitar de Tus me gusta' : 'Agregar a Tus me gusta'],
     ['queue', 'Agregar a la fila'],
+    ...(song.online ? [netCat.songs[song.path] ? ['netdel', 'Quitar de tu biblioteca'] : ['netadd', 'Agregar a tu biblioteca']] : []),
     ['goqueue', 'Ir a la fila'],
     ...(splitArtists(song.artist).length ? [['artist', 'Ir al artista']] : []),
     ['album', 'Ir al álbum'],
@@ -4609,6 +4632,8 @@ ctxMenu.addEventListener('click', e => {
   closeMenu()
   if (b.dataset.act === 'radio')  startRadio(s)
   if (b.dataset.act === 'queue')  addToQueue(s)
+  if (b.dataset.act === 'netadd') netKeep(s)
+  if (b.dataset.act === 'netdel') netForget(s)
   if (b.dataset.act === 'goqueue') { if (rightMode !== 'queue') setRight('queue') }
   if (b.dataset.act === 'sleep')  openSleepMenu()
   if (b.dataset.act === 'like')   toggleLike(s)
