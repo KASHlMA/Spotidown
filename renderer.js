@@ -73,7 +73,10 @@ const LIKED_CTX = { key: 'liked:', title: 'Tus me gusta' }
 
 // ── Audio (Web Audio API) ─────────────────────────────────────────────────────
 const audio    = $('audio')
-const audioCtx = new AudioContext()
+// 'playback': colchón de audio para música (~21 ms + salida). Con el de siempre ('interactive', ~5 ms,
+// pensado para juegos) cualquier momento ocupado del celular (el video del Canvas, la letra) cortaba
+// el sonido a ratos, como bocina entrecortada
+const audioCtx = new AudioContext({ latencyHint: 'playback' })
 const analyser = audioCtx.createAnalyser()
 const gainNode = audioCtx.createGain()
 // Sin música ni voz del DJ, el audio de la app se apaga a los 5 s (seguía procesando silencio y
