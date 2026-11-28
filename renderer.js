@@ -750,7 +750,7 @@ async function mixPump() {
 // SongInfo de la canción (del caché o midiéndola); null si no se pudo. urgent: la que suena y la
 // siguiente se miden antes que las de los bloques de Nat (que a lo mejor ni suenan)
 function mixInfo(song, { urgent = false } = {}) {
-  if (!song || !api.fileBytes) return Promise.resolve(null)
+  if (!song || !api.fileBytes || song.online) return Promise.resolve(null)   // de internet: sin medir (gastaría datos)
   const have = mixJobs.get(song.path)
   if (have) {
     if (urgent) { have.urgent = true; const i = mixQueue.indexOf(have); if (i > 0) { mixQueue.splice(i, 1); mixQueue.unshift(have) } }
@@ -2070,6 +2070,14 @@ function loadAndPlay(idx) {
   if (song.metaLoaded) {
     setCover(song.cover)
     buildLyrics(song.lyrics)
+  } else if (song.online) {
+    // De internet: la carátula ya viene; la letra se pide a lrclib
+    setCover(song.cover)
+    buildLyrics('')
+    api.netLyrics(song).then(lrc => {
+      Object.assign(song, { lyrics: lrc || '', metaLoaded: lrc != null })
+      if (song === currentSong) buildLyrics(lrc || '')
+    }).catch(() => {})
   } else {
     setCover(null)
     buildLyrics('')
@@ -2094,6 +2102,9 @@ function loadAndPlay(idx) {
   else if (!upcoming(1).length && repeatMode !== 1) prefetchRadio(song)
 
   if (audioCtx.state === 'suspended') audioCtx.resume()
+  netLoad++
+  netRetry = null
+  if (song.online) { playOnline(song); return }
   audio.src = toFileUrl(song.path)
   audio.play().catch(err => {
     // AbortError = se pidió otra canción antes de que ésta empezara (saltar rápido)
@@ -2103,6 +2114,52 @@ function loadAndPlay(idx) {
     $('bar-song-artist').textContent = fileName(song.path)
   })
 }
+
+// ── Canciones de internet: el enlace del audio se pide al momento (YouTube lo cambia cada pocas
+// horas). Si se cae la red, reintenta cada 3 s durante 30 s ("Reconectando…") y retoma donde iba; si
+// no regresa, salta a la siguiente con aviso (nunca se queda callada ni trabada)
+let netLoad = 0, netRetry = null, netStall = 0
+const NET_RETRY_MS = 30000   // el wifi tarda en reconectarse
+async function playOnline(song, resumeAt = 0) {
+  const my = ++netLoad
+  $('bar-song-artist').textContent = netRetry ? 'Reconectando…' : 'Cargando de internet…'
+  try {
+    const r = await api.netStream(song.id)
+    if (my !== netLoad || song !== currentSong) return
+    audio.src = r.url
+    if (resumeAt) audio.currentTime = resumeAt
+    await audio.play()
+    netRetry = null
+    if (song === currentSong) $('bar-song-artist').innerHTML = artistLinks(song.artist)
+  } catch (e) {
+    if (my !== netLoad || song !== currentSong || e?.name === 'AbortError') return
+    netFailed(song)
+  }
+}
+function netFailed(song) {
+  if (song !== currentSong) return
+  // primera falla: se anota dónde iba y desde cuándo; luego reintentos cada 3 s
+  if (!netRetry || netRetry.path !== song.path) netRetry = { path: song.path, at: audio.currentTime || 0, since: Date.now() }
+  if (Date.now() - netRetry.since < NET_RETRY_MS) {
+    if (netRetry.timer) return   // ya hay un reintento en camino (la falla llegó por dos lados)
+    const r = netRetry
+    r.timer = setTimeout(() => { r.timer = 0; if (song === currentSong && netRetry === r) playOnline(song, audio.currentTime || r.at) }, 3000)
+    $('bar-song-artist').textContent = 'Reconectando…'
+    return
+  }
+  netRetry = null
+  notify(`No se pudo cargar de internet: ${song.title}`)
+  if (upcoming(1).length) nextSong()
+  else audio.pause()
+}
+audio.addEventListener('error', () => { if (currentSong?.online && audio.src.startsWith('http')) netFailed(currentSong) })
+// Sin datos el audio se queda "esperando" sin marcar error: 12 s sin avanzar cuenta como falla
+audio.addEventListener('waiting', () => {
+  clearTimeout(netStall)
+  const s = currentSong
+  if (s?.online) netStall = setTimeout(() => { if (s === currentSong && !audio.paused && audio.readyState < 3) netFailed(s) }, 12000)
+})
+audio.addEventListener('playing', () => clearTimeout(netStall))
 
 function updateNowPlaying(song) {
   $('bar-song-title').textContent = song.title
