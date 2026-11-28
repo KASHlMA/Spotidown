@@ -1509,6 +1509,9 @@ function searchNet(q) {
   ul.innerHTML = ''; msg.textContent = ''
   if (!api.netSearch || !q || q.trim().length < 2) return
   wrap.hidden = false
+  // "No se encontraron resultados" sólo revisa tu música: mientras busca en internet, no se muestra
+  const localEmpty = $('search-empty').textContent
+  if (!searchLocalCount) $('search-empty').textContent = ''
   if (!api.netOnline()) { ul.innerHTML = ''; msg.textContent = 'Sin conexión: sólo se busca en tu música.'; return }
   msg.textContent = 'Buscando en internet…'
   netTimer = setTimeout(async () => {
@@ -1521,8 +1524,9 @@ function searchNet(q) {
       list.forEach(s => ul.appendChild(searchRow(s)))
       msg.textContent = ''
       wrap.hidden = !list.length && !searchLocalCount
+      if (!list.length && !searchLocalCount) $('search-empty').textContent = localEmpty
     } catch (e) {
-      if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.' }
+      if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.'; if (!searchLocalCount) $('search-empty').textContent = localEmpty }
     }
   }, 400)
 }
