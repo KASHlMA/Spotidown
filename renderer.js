@@ -74,10 +74,11 @@ const LIKED_CTX = { key: 'liked:', title: 'Tus me gusta' }
 
 // ── Audio (Web Audio API) ─────────────────────────────────────────────────────
 const audio    = $('audio')
-// 'playback': colchón de audio para música (~21 ms + salida). Con el de siempre ('interactive', ~5 ms,
-// pensado para juegos) cualquier momento ocupado del celular (el video del Canvas, la letra) cortaba
-// el sonido a ratos, como bocina entrecortada
-const audioCtx = new AudioContext({ latencyHint: 'playback' })
+// 'balanced': colchón de audio de ~20 ms. Con 'interactive' (~5 ms, pensado para juegos) cualquier
+// momento ocupado del celular (el video del Canvas, la letra) cortaba el sonido a ratos; con
+// 'playback' el colchón era igual pero el sonido salía ~0.22 s tarde (la pausa y el play se sentían
+// desfasados del toque). 'balanced' da la misma protección con ~0.09 s
+const audioCtx = new AudioContext({ latencyHint: 'balanced' })
 const analyser = audioCtx.createAnalyser()
 const gainNode = audioCtx.createGain()
 // Sin música ni voz del DJ, el audio de la app se apaga a los 5 s (seguía procesando silencio y
@@ -4048,8 +4049,8 @@ function buildLyrics(raw) {
   }
 }
 
-// Lo que se está oyendo: el sonido sale del motor de audio ~0.25 s después de la posición del
-// reproductor (colchón 'playback'), y sin esto la letra iba adelantada
+// Lo que se está oyendo: el sonido sale del motor de audio un poco después de la posición del
+// reproductor (~0.1 s en el celular), y sin esto la letra iba adelantada
 const heardTime = () => Math.max(0, audio.currentTime - (audioCtx.state === 'running' ? (audioCtx.outputLatency || 0) + audioCtx.baseLatency : 0))
 
 function syncLyrics(t, instant = false) {
