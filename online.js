@@ -68,7 +68,30 @@
     return plain ? cleanLyrics(plain.plainLyrics) : null
   }
 
-  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics }
+  // ── Ordenar lo que regresa YouTube Music (traía canciones de otros artistas y covers revueltos) ──
+  const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9ñ]+/g, ' ').trim()
+  const words = s => fold(s).split(' ').filter(w => w.length >= 2)
+  // versiones que no son la canción: con letra, karaoke, aceleradas/lentas, 8D
+  const JUNK = /\b(lyrics?|letra|karaoke|8d|slowed|sped up|nightcore|reverb)\b/
+  function rankResults(results, q) {
+    const tokens = [...new Set(words(q))]
+    if (!tokens.length) return results
+    const need = Math.ceil(tokens.length / 2)
+    return results.map((s, i) => {
+      if (JUNK.test(fold(s.title))) return null
+      const tw = new Set(words(s.title)), aw = words(s.artist)
+      const all = new Set([...tw, ...aw])
+      const matched = tokens.filter(t => all.has(t)).length
+      if (matched < need) return null   // nada (o casi nada) de lo que escribiste
+      let score = matched / tokens.length
+      if (aw.length && aw.every(w => tokens.includes(w))) score += 1   // nombraste al artista
+      if (tw.size && [...tw].every(w => tokens.includes(w))) score += 0.5   // nombraste la canción
+      return { s, i, score }
+    }).filter(Boolean).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.s)
+  }
+
+  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics, rankResults }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.Online = api
 })(typeof self !== 'undefined' ? self : this)

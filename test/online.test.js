@@ -64,3 +64,22 @@ test('la letra de internet sin créditos de compositores ni marcas como [Intro]'
   const out = Online.pickLyrics([{ duration: 180, syncedLyrics: lrc }], 180)
   assert.equal(out, '[00:12.30] Ey, ¿qué pasó?\n[00:16.00] Me fui pa la calle')
 })
+
+const { rankResults } = Online
+const R = (title, artist) => ({ title, artist })
+test('buscar un artista: primero sus canciones, fuera las que no tienen que ver', () => {
+  const res = [R('La Intención', 'Christian Nodal'), R('PLEBADA', 'El Alfa'), R('Sentosa', 'Peso Pluma'), R('Playtime', '[LS] PROYECT'), R('Delivery', 'Peso Pluma'), R('ME ACTIVO', 'Peso Pluma')]
+  assert.deepEqual(rankResults(res, 'peso pluma').map(s => s.title), ['Sentosa', 'Delivery', 'ME ACTIVO'])
+})
+test('buscar una canción: la que se llama así, sin otra que se escribe distinto', () => {
+  const res = [R('Tusa', 'KAROL G'), R('La Tuza', 'Conjunto Jarocho'), R('Tusa', 'Gabby Tamez')]
+  assert.deepEqual(rankResults(res, 'tusa').map(s => s.artist), ['KAROL G', 'Gabby Tamez'])
+})
+test('canción + artista: esa canción de ese artista primero, luego más de ese artista, luego covers', () => {
+  const res = [R('Tusa', 'Gabby Tamez'), R('Tusa', 'KAROL G'), R('Provenza', 'KAROL G')]
+  assert.deepEqual(rankResults(res, 'tusa karol g').map(s => s.title + '|' + s.artist), ['Tusa|KAROL G', 'Provenza|KAROL G', 'Tusa|Gabby Tamez'])
+})
+test('fuera versiones con letra, karaoke, slowed u 8D; acentos y mayúsculas no importan', () => {
+  const res = [R('DESPECHÁ (Letra)', 'Rosalía'), R('Despechá', 'ROSALÍA'), R('Despecha Karaoke', 'Karaoke Hits'), R('despecha slowed + reverb', 'x'), R('DESPECHÁ 8D', 'y')]
+  assert.deepEqual(rankResults(res, 'despecha').map(s => s.artist), ['ROSALÍA'])
+})

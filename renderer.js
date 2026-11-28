@@ -154,7 +154,8 @@ const metaPending = new Map()
 let metaActive    = 0
 
 function ensureMeta(song) {
-  if (song.metaLoaded) return Promise.resolve(true)
+  // las de internet ya traen título, artista y carátula: leer "su archivo" (no existe) les borraba todo
+  if (song.metaLoaded || song.online) return Promise.resolve(true)
   let p = metaPending.get(song.path)
   if (p) return p
   p = new Promise(resolve => metaQueue.push({ song, resolve }))
@@ -1520,7 +1521,10 @@ function searchNet(q) {
       const res = await api.netSearch(q.trim())
       if (my !== netSeq) return
       // las que ya tienes descargadas no se repiten; las de tu biblioteca de internet son las mismas
-      const list = Online.dedupe(res, allSongs, songKey).slice(0, 10).map(s => songByPath.get(s.path) || s)
+      // primero lo que de verdad buscaste (si con eso no queda nada, p. ej. por un error al escribir,
+      // lo que dio YouTube tal cual)
+      const ranked = Online.rankResults(res, q.trim())
+      const list = Online.dedupe(ranked.length ? ranked : res, allSongs, songKey).slice(0, 10).map(s => songByPath.get(s.path) || s)
       ul.innerHTML = ''
       list.forEach(s => ul.appendChild(searchRow(s)))
       msg.textContent = ''
@@ -1736,8 +1740,29 @@ $('col-search').addEventListener('input', e => {
   updatePlayButtons()
 })
 
+// Artista y "Mostrar todas" de la búsqueda: además de las tuyas, las de internet que no tienes
+// (sólo en el celular). Se buscan una vez por artista o búsqueda y se agregan abajo
+const netExtra = new Map()   // viewKey → Song[] | 'cargando'
+function withNetExtra(v, c) {
+  if (!api.netSearch || !c || (v.name !== 'artist' && v.name !== 'searchall')) return c
+  const k = viewKey(v), have = netExtra.get(k)
+  if (Array.isArray(have)) return { ...c, songs: [...c.songs, ...have] }
+  if (!have) {
+    netExtra.set(k, 'cargando')
+    const q = v.name === 'artist' ? c.title : v.q
+    api.netSearch(q).then(res => {
+      let list = Online.rankResults(res, q)
+      if (v.name === 'artist') list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
+      list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)
+      netExtra.set(k, list)
+      if (viewKey(view) === k && list.length) openCollection(true)
+    }).catch(() => netExtra.delete(k))
+  }
+  return c
+}
+
 function openCollection(keepScroll = false) {
-  const c = collectionFor(view)
+  const c = withNetExtra(view, collectionFor(view))
   if (!c) { view = { name: 'home' }; renderView(); return }
   const vk = viewKey(view)
   if (!keepScroll) { colFilter = ''; $('col-search').value = ''; colChip = null }
