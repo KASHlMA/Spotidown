@@ -44,16 +44,26 @@
     while (iE > 0 && rms[iE] <= thr) iE--
     const soundStart = iS * win / FPS, soundEnd = Math.min(n / SR, (iE + 1) * win / FPS)
 
-    // BPM global: autocorrelación 70–180 con preferencia suave por ~120
-    const lo = Math.floor(FPS * 60 / 180), hi = Math.ceil(FPS * 60 / 70), sc = []
-    let best = 0, bestLag = lo
-    for (let L = lo; L <= hi; L++) {
-      let s = 0
-      for (let f = 0; f + L < F; f++) s += on2[f] * on2[f + L]
-      s *= Math.exp(-0.5 * (Math.log2(60 * FPS / L / 120) / 0.9) ** 2)
-      sc[L] = s
-      if (s > best) { best = s; bestLag = L }
+    // Autocorrelación 70–180 BPM con preferencia suave por ~120. Un periodo que cae entre dos casillas
+    // reparte su fuerza en las dos (y perdía contra uno falso que cae justo en una, p. ej. 83 en vez
+    // de 125 en el "um-pá" de banda): se compara cada casilla sumándole su vecina más fuerte
+    const lo = Math.floor(FPS * 60 / 180), hi = Math.ceil(FPS * 60 / 70)
+    const autocorr = (f0, f1) => {
+      const raw = []
+      for (let L = lo - 1; L <= hi + 1; L++) {
+        let s = 0
+        for (let f = f0; f + L < f1; f++) s += on2[f] * on2[f + L]
+        raw[L] = s
+      }
+      const sc = []
+      let bestLag = lo, best = -1
+      for (let L = lo; L <= hi; L++) {
+        sc[L] = (raw[L] + Math.max(raw[L - 1], raw[L + 1])) * Math.exp(-0.5 * (Math.log2(60 * FPS / L / 120) / 0.9) ** 2)
+        if (sc[L] > best) { best = sc[L]; bestLag = L }
+      }
+      return { sc, bestLag }
     }
+    const { sc, bestLag } = autocorr(0, F)
     const y0 = sc[bestLag - 1] || 0, y1 = sc[bestLag], y2 = sc[bestLag + 1] || 0, den = y0 - 2 * y1 + y2
     const P = bestLag + (den ? 0.5 * (y0 - y2) / den : 0)   // periodo en cuadros
 
@@ -86,24 +96,21 @@
     // Para empatar 16 golpes hace falta un error menor a ~0.3 %
     // El periodo aproximado se saca del mismo tramo (si la canción cambia de tempo, el del principio
     // y el del final son distintos y no deben quedar atados al global)
-    const coarse = (f0, f1) => {
-      let bL = lo, bS = -1
-      for (let L = lo; L <= hi; L++) {
-        let s = 0
-        for (let f = f0; f + L < f1; f++) s += on2[f] * on2[f + L]
-        s *= Math.exp(-0.5 * (Math.log2(60 * FPS / L / 120) / 0.9) ** 2)
-        if (s > bS) { bS = s; bL = L }
-      }
-      return bL
-    }
+    const coarse = (f0, f1) => autocorr(f0, f1).bestLag
     const local = (t0, t1) => {
       const f0 = Math.floor(t0 * FPS), f1 = Math.min(F - 1, Math.floor(t1 * FPS))
+      // candidatos: el ritmo del tramo y el de toda la canción, a su tempo, al doble y a la mitad.
+      // Se califican con la misma preferencia por ~120 (si no, el pulso lento, que sólo pega en los
+      // golpes fuertes, promediaba más y ganaba: 61 en lugar de 125)
       const Pc = coarse(f0, f1)
       let bs = -1, bP = Pc, bph = 0
-      for (const mult of [1, 0.5, 2]) {
-        const base = Pc * mult, bpm = 60 * FPS / base
-        if (bpm < 60 || bpm > 200) continue
-        const w = mult === 1 ? 1 : 0.85
+      const bases = []
+      for (const b0 of [Pc, P]) for (const mult of [1, 0.5, 2]) {
+        const base = b0 * mult, bpm = 60 * FPS / base
+        if (bpm >= 60 && bpm <= 200 && !bases.some(x => Math.abs(x / base - 1) < 0.02)) bases.push(base)
+      }
+      for (const base of bases) {
+        const w = Math.exp(-0.5 * (Math.log2(60 * FPS / base / 120) / 0.9) ** 2)
         for (let q = 0.95; q <= 1.05; q += 0.0005) {
           const Pq = base * q
           for (let ph = 0; ph < Pq; ph++) {

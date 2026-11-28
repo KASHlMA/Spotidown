@@ -45,3 +45,12 @@ test('La menor → 8A', () => {
 test('Sol mayor → 9B', () => {
   assert.equal(detectKey(prog([['G', 'B', 'D'], ['C', 'E', 'G'], ['D', 'F#', 'A'], ['G', 'B', 'D']]), SR).camelot, '9B')
 })
+
+test('"um-pá" de norteño/banda (bajo en el golpe, otro en el contratiempo) a 125 → 125', () => {
+  const bpm = 125, P = 60 / bpm
+  const a = clickTrack({ bpm, seconds: 90, sr: SR }), b = clickTrack({ bpm, seconds: 90, sr: SR, startAt: P / 2, bassHz: 110 })
+  const x = new Float32Array(a.length)
+  for (let i = 0; i < x.length; i++) x[i] = a[i] + 0.7 * b[i]
+  const r = analyzeRhythm(x, SR), { fold } = require('../mix-analysis')
+  assert.ok(Math.abs(fold(r.endBpm) - 125) < 0.6 && Math.abs(fold(r.startBpm) - 125) < 0.6, `${r.startBpm} ${r.endBpm}`)
+})
