@@ -992,7 +992,7 @@ function renderView() {
   else if (kind === 'collection') openCollection()
   else if (kind === 'stats') buildStats()
   else if (kind === 'history') buildHistory()
-  else { curLyric = -1; syncLyrics(audio.currentTime, true) }
+  else { curLyric = -1; syncLyrics(heardTime(), true) }
   markSidebar()
 }
 
@@ -4016,6 +4016,10 @@ function buildLyrics(raw) {
   }
 }
 
+// Lo que se está oyendo: el sonido sale del motor de audio ~0.25 s después de la posición del
+// reproductor (colchón 'playback'), y sin esto la letra iba adelantada
+const heardTime = () => Math.max(0, audio.currentTime - (audioCtx.state === 'running' ? (audioCtx.outputLatency || 0) + audioCtx.baseLatency : 0))
+
 function syncLyrics(t, instant = false) {
   if (!lyricLines.length) return
   let idx = -1
@@ -4144,7 +4148,7 @@ const seekSlider = makeSlider(
     if (!currentSong) return
     mixer.cancel()
     audio.currentTime = pct * getDur()
-    syncLyrics(audio.currentTime)
+    syncLyrics(heardTime())
   }
 )
 
@@ -4188,7 +4192,7 @@ function rafLoop() {
       }
       seekSlider.set(audio.currentTime / dur)
       $('t-cur').textContent = fmtTime(audio.currentTime)
-      syncLyrics(audio.currentTime)
+      syncLyrics(heardTime())
     }
   }
   // 10 veces por segundo basta para la barra y la letra; antes era en cada cuadro de la pantalla
