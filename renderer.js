@@ -1509,6 +1509,7 @@ function searchNet(q) {
   ul.innerHTML = ''; msg.textContent = ''
   if (!api.netSearch || !q || q.trim().length < 2) return
   wrap.hidden = false
+  $('search-top').hidden = false   // para que se vea "Buscando en internet…" aunque no tengas nada que coincida
   // "No se encontraron resultados" sólo revisa tu música: mientras busca en internet, no se muestra
   const localEmpty = $('search-empty').textContent
   if (!searchLocalCount) $('search-empty').textContent = ''
@@ -1524,6 +1525,9 @@ function searchNet(q) {
       list.forEach(s => ul.appendChild(searchRow(s)))
       msg.textContent = ''
       wrap.hidden = !list.length && !searchLocalCount
+      // "Canciones" vive dentro del bloque de arriba, que se escondía si no tenías nada que coincidiera
+      // (buscar una canción que no tienes no mostraba nada aunque hubiera resultados de internet)
+      if (list.length) $('search-top').hidden = false
       if (!list.length && !searchLocalCount) $('search-empty').textContent = localEmpty
     } catch (e) {
       if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.'; if (!searchLocalCount) $('search-empty').textContent = localEmpty }
