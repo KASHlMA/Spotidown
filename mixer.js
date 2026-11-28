@@ -33,7 +33,7 @@
     inEq.type = 'lowshelf'; inEq.frequency.value = 220
     srcNode.disconnect(); srcNode.connect(inEq); inEq.connect(inGain); inGain.connect(analyser)
 
-    let token = 0, lockTimer = 0, rateTimer = 0
+    let token = 0, lockTimer = 0, rateTimer = 0, lockUntil = Infinity
     const params = [inEq.gain, inGain.gain, outEq.gain, outHp.frequency, outGain.gain, send.gain]
     const m = { busy: false, log: [] }
     const L = s => { m.log.push(s); if (m.log.length > 40) m.log.shift() }
@@ -87,6 +87,7 @@
         audio.preservesPitch = true
         const rate = plan.rate || 1
         audio.playbackRate = rate
+        lockUntil = Infinity
         let mixStart = plan.mixStart ?? deck.currentTime
         let want = () => audio.currentTime   // fade: no se empatan golpes
         if (plan.mode !== 'fade') {
@@ -103,13 +104,18 @@
             await once(audio, 'seeked'); await wait(60)
           }
           // "Mano en el disco": cada ~60 ms se acelera o frena tantito hasta que acaba la mezcla
+          // Se suelta al terminar la mezcla o si la vieja ya se acabó (su posición se congela al final
+          // del archivo y seguir midiendo contra ella hacía tambalear el tempo de la nueva)
           const errs = []
           lockTimer = setInterval(() => {
             if (my !== token) return clearInterval(lockTimer)
-            const e = audio.currentTime - want()
-            audio.playbackRate = rate - Math.max(-0.04, Math.min(0.04, e * 0.9))
-            if (deck.currentTime >= mixStart) errs.push(Math.abs(e))
-            if (deck.currentTime > mixStart + plan.mixLen) {
+            const over = deck.ended || deck.paused || deck.currentTime > mixStart + plan.mixLen || audioCtx.currentTime > lockUntil
+            if (!over) {
+              const e = audio.currentTime - want()
+              audio.playbackRate = rate - Math.max(-0.04, Math.min(0.04, e * 0.9))
+              if (deck.currentTime >= mixStart) errs.push(Math.abs(e))
+            }
+            if (over) {
               clearInterval(lockTimer); audio.playbackRate = rate
               if (errs.length) L(`desfase promedio ${Math.round(errs.reduce((a, b) => a + b) / errs.length * 1000)} ms`)
             }
@@ -119,6 +125,7 @@
         // Todo se programa ya, en el reloj del AudioContext
         const t0 = audioCtx.currentTime + Math.max(0, mixStart - deck.currentTime), T = plan.mixLen, PA = plan.PA || 0.5
         const tEnd = t0 + T, cut = plan.cutAt != null ? t0 + (plan.cutAt - mixStart) : tEnd
+        lockUntil = Math.min(tEnd, cut)
         for (const p of params) p.cancelScheduledValues(audioCtx.currentTime)
         outGain.gain.setValueAtTime(1, audioCtx.currentTime); inGain.gain.setValueAtTime(0, audioCtx.currentTime)
         if (plan.mode === 'A') {

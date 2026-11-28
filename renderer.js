@@ -739,6 +739,49 @@ function mixInfo(song) {
   return job
 }
 
+// ── Mezclas: cuándo y cómo (mix-plan.js elige, mixer.js toca) ──
+let mixOn = load('mixOn', true)
+const mixer = Mixer.create({ audioCtx, audio, srcNode, analyser, gainNode })
+let mixAuto = false               // la mezcla misma está pasando a la siguiente (no es el usuario)
+let mixPlan = null, mixPlanFor = ''
+const nextByMix = () => { mixAuto = true; try { nextSong() } finally { mixAuto = false } }
+// Pausa del usuario (botón, notificación, audífonos): se suelta la mezcla y se pausa
+function userPause() { mixer.cancel(); audio.pause() }
+// "Siguiente" del usuario: cambio rápido y suave de ~1 s si hay siguiente en la lista
+function userNext() {
+  if (mixOn && !audio.paused && currentSong && upcoming(1).length) mixer.quick(nextByMix)
+  else { mixer.cancel(); nextSong() }
+}
+// Álbum que se pega (en vivo, conceptual): la siguiente es del mismo álbum, va justo después en la
+// lista y la que suena no termina en silencio → no se mezcla
+function gaplessPair(a, b, A) {
+  return !!A && albumKey(a) === albumKey(b) && filtered[currentIdx + 1] === b && A.rhythm.soundEnd > A.rhythm.dur - 0.5
+}
+function mixTick() {
+  if (!mixOn || mixer.busy || audio.paused || !currentSong || repeatMode === 2) return
+  const ni = upcoming(1)[0]
+  if (ni == null) return   // fin de la lista (o del bloque de Nat): sin mezcla
+  const cur = currentSong, next = filtered[ni], key = cur.path + '>' + next.path
+  // la siguiente real: si cambió la fila o el aleatorio, se arma otro plan
+  if (mixPlanFor !== key) {
+    mixPlanFor = key
+    mixPlan = null
+    Promise.all([mixInfo(cur), mixInfo(next)]).then(([A, B]) => {
+      if (mixPlanFor === key) mixPlan = MixPlan.choosePlan(A, B, { gapless: gaplessPair(cur, next, A) })
+    })
+  }
+  const dur = audio.duration
+  if (!isFinite(dur) || dur <= 0) return
+  // a 8 s del final sin análisis todavía: transición suave de respaldo
+  if (!mixPlan && dur - audio.currentTime <= 8) mixPlan = MixPlan.choosePlan(null, null, {})
+  const plan = mixPlan
+  if (!plan || plan.mode === 'none') return
+  if (plan.mixStart == null) { plan.mixStart = Math.max(0, dur - plan.mixLen); plan.cutAt = dur }
+  // una sola vez por plan: si la mezcla falla, la canción termina normal (sin reintentar a cada rato)
+  if (!plan.started && audio.currentTime >= plan.mixStart - 2.5 && audio.currentTime < plan.mixStart + 1) { plan.started = true; mixer.run(plan, nextByMix) }
+}
+setInterval(mixTick, 100)
+
 let audioDirty = 0
 async function analyzeAudio(files) {
   const cached = await api.audioCached()
@@ -1935,6 +1978,7 @@ function playCurrentView() {
 
 function loadAndPlay(idx) {
   if (idx < 0 || idx >= filtered.length) return
+  if (!mixAuto) mixer.cancel()   // elegiste otra canción: la mezcla en curso se suelta
   currentIdx  = idx
   currentSong = filtered[idx]
   queued.delete(currentSong)
@@ -2153,7 +2197,8 @@ function togglePlay() {
     return
   }
   if (audioCtx.state === 'suspended') audioCtx.resume()
-  audio.paused ? audio.play().catch(() => {}) : audio.pause()
+  if (audio.paused) audio.play().catch(() => {})
+  else userPause()
 }
 
 function nextSong() {
@@ -2200,6 +2245,7 @@ async function autoplay() {
 
 function prevSong() {
   if (!filtered.length) return
+  mixer.cancel()
   if (audio.currentTime > 3) { audio.currentTime = 0; return }
   if (shuffle && shuffleQueue.length) {
     const prev = shufflePos - 1
@@ -2618,7 +2664,10 @@ function buildBlock(pool, n = 5, genre = null) {
   }
   // Arranca con una conocida que sea de verdad de ese género
   out.sort((a, b) => (pure(b) - pure(a)) || affinity(b) - affinity(a))
-  return out
+  // y las demás en el orden en que mejor se mezclan (ritmo, tono, voces); las que falten de medir
+  // se miden ya, para el siguiente bloque
+  for (const s of out) if (!mixCacheSync(s)) mixInfo(s)
+  return MixPlan.orderBlock(out, mixCacheSync, { keepFirst: true })
 }
 
 // Vibra para arrancar: un género al azar (todos igual de probables, no importa cuánto lo
@@ -3961,7 +4010,7 @@ function buildLyrics(raw) {
     const d = document.createElement('div')
     d.className = 'lyric-line'
     d.textContent = l.text
-    d.addEventListener('click', () => { audio.currentTime = l.time; syncLyrics(l.time) })
+    d.addEventListener('click', () => { mixer.cancel(); audio.currentTime = l.time; syncLyrics(l.time) })
     inner.appendChild(d)
     l.el = d
   }
@@ -4093,6 +4142,7 @@ const seekSlider = makeSlider(
   pct => {
     seeking = false
     if (!currentSong) return
+    mixer.cancel()
     audio.currentTime = pct * getDur()
     syncLyrics(audio.currentTime)
   }
@@ -4157,6 +4207,7 @@ audio.addEventListener('loadedmetadata', () => {
 })
 audio.addEventListener('ended', () => {
   if (sleepTimer?.endOfSong) { sleepTimer = null; return }   // apagado automático
+  if (mixer.busy) return   // la mezcla ya está pasando a la siguiente
   if (repeatMode !== 2) nextSong()
 })
 // Últimos 15 segundos de la última canción del bloque: Nat ya va armando lo que sigue
@@ -4191,10 +4242,10 @@ function updateMediaSession() {
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession
   ms.setActionHandler('play',          () => { if (audio.paused) togglePlay() })
-  ms.setActionHandler('pause',         () => audio.pause())
+  ms.setActionHandler('pause',         () => userPause())
   ms.setActionHandler('previoustrack', prevSong)
-  ms.setActionHandler('nexttrack',     () => nextSong())
-  ms.setActionHandler('seekto',        d => { audio.currentTime = d.seekTime })
+  ms.setActionHandler('nexttrack',     () => userNext())
+  ms.setActionHandler('seekto',        d => { mixer.cancel(); audio.currentTime = d.seekTime })
 }
 
 // ── Library ───────────────────────────────────────────────────────────────────
@@ -4293,7 +4344,7 @@ $('btn-close').addEventListener('click', () => api.winClose())
 
 $('btn-play').addEventListener('click',    togglePlay)
 $('btn-prev').addEventListener('click',    prevSong)
-$('btn-next').addEventListener('click',    () => nextSong())
+$('btn-next').addEventListener('click',    () => userNext())
 $('btn-shuffle').addEventListener('click', toggleShuffle)
 $('btn-repeat').addEventListener('click',  toggleRepeat)
 $('btn-mute').addEventListener('click',    () => {
@@ -4459,6 +4510,7 @@ function openSettings() {
   $('dj-name').value = userName
   $('dj-city').value = djCity
   $('canvas-on').checked = canvasOn
+  $('mix-on').checked = mixOn
   $('lfm-msg').className = $('gem-msg').className = 'modal-msg'
   $('lfm-key').value = $('gem-key').value = ''
   $('settings-adv').open = false
@@ -4495,6 +4547,11 @@ async function saveSettings() {
 }
 
 $('btn-settings').addEventListener('click', openSettings)
+$('mix-on').addEventListener('change', e => {
+  mixOn = e.target.checked
+  save('mixOn', mixOn)
+  if (!mixOn) mixer.cancel()
+})
 $('canvas-on').addEventListener('change', e => {
   canvasOn = e.target.checked
   save('canvasOn', canvasOn)
