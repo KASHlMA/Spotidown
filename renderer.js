@@ -1532,6 +1532,7 @@ function searchNet(q) {
       // "Canciones" vive dentro del bloque de arriba, que se escondía si no tenías nada que coincidiera
       // (buscar una canción que no tienes no mostraba nada aunque hubiera resultados de internet)
       if (list.length) $('search-top').hidden = false
+      if (list.length >= 5) $('search-all').hidden = false   // "Mostrar todas" lleva también a las de internet
       if (!list.length && !searchLocalCount) $('search-empty').textContent = localEmpty
     } catch (e) {
       if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.'; if (!searchLocalCount) $('search-empty').textContent = localEmpty }
@@ -1591,7 +1592,12 @@ function collectionFor(v) {
                empty: 'Las canciones que te gusten aparecerán aquí. Toca el ♥ en cualquier canción para guardarla.' }
     case 'artist': {
       const a = g.artists.get(v.key)
-      return a && { type: 'Artista', title: a.name, songs: a.songs, round: true, icon: I.person }
+      if (a) return { type: 'Artista', title: a.name, songs: a.songs, round: true, icon: I.person }
+      // de internet (no tienes nada suyo): su página con sus canciones de internet
+      if (!api.netSearch) return null
+      const known = [...songByPath.values()].find(s => s.online && splitArtists(s.artist).some(x => x.toLowerCase() === v.key))
+      const name = known ? splitArtists(known.artist).find(x => x.toLowerCase() === v.key) : v.key.replace(/(^|\s)\S/g, ch => ch.toUpperCase())
+      return { type: 'Artista', title: name, songs: [], round: true, icon: I.person, empty: 'Buscando sus canciones en internet…' }
     }
     case 'album': {
       const a = g.albums.get(v.key)
@@ -1746,17 +1752,17 @@ const netExtra = new Map()   // viewKey → Song[] | 'cargando'
 function withNetExtra(v, c) {
   if (!api.netSearch || !c || (v.name !== 'artist' && v.name !== 'searchall')) return c
   const k = viewKey(v), have = netExtra.get(k)
-  if (Array.isArray(have)) return { ...c, songs: [...c.songs, ...have] }
+  if (Array.isArray(have)) return { ...c, songs: [...c.songs, ...have], empty: have.length ? c.empty : 'No encontré canciones en internet.' }
   if (!have) {
     netExtra.set(k, 'cargando')
     const q = v.name === 'artist' ? c.title : v.q
-    api.netSearch(q).then(res => {
+    api.netSearch(q, v.name === 'artist' ? 5 : 3).then(res => {
       let list = Online.rankResults(res, q)
       if (v.name === 'artist') list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
-      list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)
+      list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)   // (dedupe también quita repetidas)
       netExtra.set(k, list)
-      if (viewKey(view) === k && list.length) openCollection(true)
-    }).catch(() => netExtra.delete(k))
+      if (viewKey(view) === k) openCollection(true)
+    }).catch(() => { netExtra.delete(k); if (viewKey(view) === k) $('col-empty').textContent = 'No se pudo buscar en internet.' })
   }
   return c
 }
