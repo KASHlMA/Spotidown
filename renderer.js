@@ -2927,6 +2927,8 @@ function blockFacts(block) {
     otros_artistas: [...new Set(block.songs.slice(1).map(s => splitArtists(s.artist)[0]).filter(Boolean))].slice(0, 3),
     continua_lo_que_escuchaba: block.vibe.fromRecent || undefined,
     cancion_que_no_escuchas_hace_mucho: old && old !== first ? `${cleanTitle(old.title)} de ${splitArtists(old.artist)[0]}` : null,
+    // una que no tiene y Nat le encontró en internet (preséntala como hallazgo)
+    descubrimiento_que_no_tiene: (d => d ? `${cleanTitle(d.title)} de ${splitArtists(d.artist)[0] || ''}` : undefined)(block.songs.find(x => x.discovery)),
   }
 }
 
@@ -3384,6 +3386,29 @@ async function djPlay(block, prepared, after) {
   prepareAlt()
 }
 
+// ── Nat con internet: en cada bloque 1–2 canciones que no tienes, parecidas (las "relacionadas" de
+// YouTube Music de canciones del bloque). Nunca abren el bloque; máx. 5 s (si no, sólo lo tuyo)
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('tardó')), ms))])
+async function netRelatedOf(s) {
+  if (s.online) return api.netRelated(s.id)
+  const hit = (await api.netSearch(`${splitArtists(s.artist)[0] || ''} ${cleanTitle(s.title)}`))[0]
+  return hit ? api.netRelated(hit.id) : []
+}
+async function addDiscoveries(block) {
+  if (!block || !api.netRelated || block.songs.length < 3) return block
+  try {
+    const found = await withTimeout(Promise.all(block.songs.slice(1, 3).map(s => netRelatedOf(s).catch(() => []))), 5000)
+    const inBlock = new Set(block.songs.map(songKey))
+    const fresh = Online.dedupe(found.flat(), allSongs, songKey).filter(s => !dj.used.has(songKey(s)) && !inBlock.has(songKey(s)))
+    const n = Math.min(fresh.length, Math.random() < 0.5 ? 1 : 2)
+    for (let i = 0; i < n; i++) {
+      const d = { ...fresh.splice(Math.floor(Math.random() * Math.min(5, fresh.length)), 1)[0], discovery: true }
+      block.songs.splice(1 + Math.floor(Math.random() * Math.min(3, block.songs.length - 1)) + 1, 0, d)
+    }
+  } catch {}   // sin conexión o lento: el bloque se queda con lo tuyo
+  return block
+}
+
 function startBlock(kind) {
   const vibe = startVibe()
   return vibe && { kind, vibe, songs: buildBlock(vibe.songs, 5, vibeGenre(vibe.key)) }
@@ -3392,7 +3417,8 @@ function startBlock(kind) {
 // Siguiente bloque: sigue con la misma vibra (hasta 2 bloques o hasta que se acaben sus
 // canciones) y luego pasa a rolas que suenan parecido a la última. Cambiar de género es
 // cosa de "Cambiar vibra".
-async function continueBlock() {
+async function continueBlock() { return addDiscoveries(await continueBlockBase()) }
+async function continueBlockBase() {
   const v = dj.vibe
   if (v?.songs && dj.sameVibe < 1) {
     const pool = v.songs.filter(s => !dj.used.has(songKey(s)))
@@ -3431,7 +3457,7 @@ async function djStart() {
   // Si el saludo completo no alcanzó a grabarse, suena al instante uno de los guardados y lo
   // demás (la hora y la playlist) se prepara en vivo mientras lo dice
   const greet = kind === 'welcome' && !ready ? await cachedGreeting() : null
-  const block = ready?.block || startBlock(greet ? 'welcome2' : kind)
+  const block = ready?.block || await addDiscoveries(startBlock(greet ? 'welcome2' : kind))
   if (!block) { djSay('Todavía estoy conociendo tu música. Dame un ratito a que termine de clasificarla.'); return }
   const g0 = block.vibe.key.split('+')[0]
   save('djStarts', [g0, ...load('djStarts', []).filter(k => k !== g0)].slice(0, 3))
@@ -3687,7 +3713,7 @@ function prepareAlt() {
     await new Promise(r => setTimeout(r, 20000))   // deja respirar a Google (sesiones por minuto)
     // Si al siguiente le toca decir la hora no se prepara: grabada de antes, la hora salía vieja
     if (!dj.on || Date.now() < dj.quietUntil) return
-    const block = newBlock('switch', dj.vibe ? [dj.vibe.key] : [])
+    const block = await addDiscoveries(newBlock('switch', dj.vibe ? [dj.vibe.key] : []))
     if (!block) return
     const line = await djLine('switch', block, { noTime: true })
     const r = await api.djSay(line, 'gemini')
@@ -3812,7 +3838,7 @@ function djSwitch(from = 'botón de la app') {
     const alt = dj.alt
     dj.alt = null
     if (alt && alt.block.vibe.key !== dj.vibe?.key) { await djPlay(alt.block, { line: alt.line, file: alt.file }); return }
-    const block = newBlock('switch', dj.vibe ? [dj.vibe.key] : [])
+    const block = await addDiscoveries(newBlock('switch', dj.vibe ? [dj.vibe.key] : []))
     if (!block) return
     await djPlay(block, undefined, await coverWith('switch'))
   })
@@ -3990,13 +4016,25 @@ async function djAsk(text) {
       'cantar; limpiar → con energía; dormir → tranqui); nunca dejes genres y moods vacíos. ' +
       'Si pide algo "como", "parecido a", "estilo" o "tipo" uno o varios artistas o canciones, pon TODOS esos nombres en similar_to y NO en artists; ' +
       'usa artists sólo si pide escuchar a ese artista. Si pide una o varias canciones por su nombre ("pon Gil", ' +
-      '"ponme pollypocket"), ponlas en songs tal cual las escribió (con su artista si lo dijo).',
+      '"ponme pollypocket"), ponlas en songs tal cual las escribió (con su artista si lo dijo). ' +
+      'Si pide un artista o una canción que no está en la lista, ponlo igual en artists o songs: se busca en internet.',
       `${catalogText(text)}\n\nPetición del usuario: ${text}`, REQ_SCHEMA, true)
     if (r.ok) plan = r.ok
   }
   if (!plan) plan = keywordPlan(text)
-  // Canciones pedidas por nombre: van primero, tal cual
+  // Canciones pedidas por nombre: van primero, tal cual (las que no tienes, de internet)
   const wanted = [...new Set((plan.songs || []).map(x => findSong(x.title, x.artist)).filter(Boolean))]
+  if (api.netSearch) await withTimeout((async () => {
+    for (const x of (plan.songs || []).filter(x => !findSong(x.title, x.artist)).slice(0, 3)) {
+      const hit = (await api.netSearch(`${x.artist || ''} ${x.title}`.trim()))[0]
+      if (hit && !wanted.some(w => songKey(w) === songKey(hit))) wanted.push(hit)
+    }
+    for (const a of (plan.artists || []).slice(0, 2)) {
+      if (allSongs.some(s => splitArtists(s.artist).some(x => fold(x) === fold(a)))) continue
+      const hits = (await api.netSearch(a)).filter(h => splitArtists(h.artist).some(x => fold(x) === fold(a)))
+      for (const h of hits.slice(0, 5)) if (!wanted.some(w => songKey(w) === songKey(h))) wanted.push(h)
+    }
+  })(), 8000).catch(() => {})
   let pool = await poolFromPlan(plan)
   // Después de las pedidas, rolas que suenan parecido (si no pidió también un estilo)
   if (wanted.length && pool.length < 5) pool = await similarSongs(wanted[0])
