@@ -1,0 +1,61 @@
+// Canciones de internet (YouTube Music): su identidad dentro de la app ('yt:<id>'), el catálogo de las
+// que están en tu biblioteca sin descargar, quitar de los resultados las que ya tienes, pasar likes e
+// historial a la ruta del archivo al descargarla, y elegir la letra de lrclib.
+// Sin dependencias: global Online en el navegador, module en Node (pruebas).
+;(function (root) {
+  const PREFIX = 'yt:'
+
+  function toSong(it) {
+    return { path: PREFIX + it.id, id: it.id, title: it.title || '', artist: it.artist || '', album: it.album || '',
+      duration: it.duration || 0, cover: it.thumb || it.cover || null, online: true }
+  }
+  const isOnline = s => !!s && typeof s.path === 'string' && s.path.startsWith(PREFIX)
+
+  // Las de internet que ya tienes descargadas no se repiten
+  function dedupe(results, local, keyOf) {
+    const have = new Set(local.filter(s => !isOnline(s)).map(keyOf))
+    const seen = new Set()
+    return results.filter(s => { const k = keyOf(s); if (have.has(k) || seen.has(k)) return false; seen.add(k); return true })
+  }
+
+  function addToCatalog(cat, song, now = Date.now()) {
+    const songs = { ...(cat?.songs || {}) }
+    if (!songs[song.path]) {
+      const { title, artist, album, duration, cover } = song
+      songs[song.path] = { title, artist, album, duration, cover, addedAt: now }
+    }
+    return { version: 1, songs }
+  }
+  function removeFromCatalog(cat, path) {
+    const songs = { ...(cat?.songs || {}) }
+    delete songs[path]
+    return { version: 1, songs }
+  }
+
+  // Al descargarla: lo que apuntaba a 'yt:<id>' ahora apunta al archivo (sin duplicar likes)
+  function migratePath(state, from, to) {
+    const swap = p => (p === from ? to : p)
+    const liked = []
+    for (const p of state.liked || []) { const q = swap(p); if (!liked.includes(q)) liked.push(q) }
+    return {
+      liked,
+      listens: (state.listens || []).map(([p, ...rest]) => [swap(p), ...rest]),
+      playLog: (state.playLog || []).map(([p, ...rest]) => [swap(p), ...rest]),
+      queue: (state.queue || []).map(swap),
+    }
+  }
+
+  // De los resultados de lrclib: la sincronizada de duración más cercana (±10 s); si no hay, la simple
+  function pickLyrics(results, duration) {
+    const near = (results || []).filter(r => Math.abs((r.duration || 0) - duration) <= 10)
+      .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration))
+    const synced = near.find(r => r.syncedLyrics)
+    if (synced) return synced.syncedLyrics
+    const plain = near.find(r => r.plainLyrics)
+    return plain ? plain.plainLyrics : null
+  }
+
+  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics }
+  if (typeof module !== 'undefined' && module.exports) module.exports = api
+  else root.Online = api
+})(typeof self !== 'undefined' ? self : this)
