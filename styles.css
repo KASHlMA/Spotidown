@@ -810,3 +810,7 @@ body.is-playing .eq i { animation: eq .8s ease-in-out infinite alternate; }
 .col-chips[hidden] { display: none; }
 .col-chips::-webkit-scrollbar { display: none; }
 .col-chips .chip { flex: none; white-space: nowrap; }
+
+/* Buscar → En internet */
+.search-net-msg { color: var(--t2); font-size: 13px; margin: 0 0 8px; }
+.search-net-msg:empty { display: none; }

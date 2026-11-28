@@ -1484,7 +1484,46 @@ function buildSearch() {
 
   $('search-empty').textContent = none ? `No se encontraron resultados para "${q}".` : ''
   $('search-scroll').scrollTop = 0
+  searchNet(q)
 }
+
+// ── Buscar en internet (sólo en el celular: api.netSearch) ──
+// Se busca 400 ms después de dejar de escribir; si llega una respuesta vieja se ignora
+let netSeq = 0, netTimer = 0
+function searchNet(q) {
+  const wrap = $('search-net-wrap'), ul = $('search-net'), msg = $('search-net-msg')
+  clearTimeout(netTimer)
+  const my = ++netSeq
+  if (!api.netSearch || !q || q.trim().length < 2) { wrap.hidden = true; return }
+  wrap.hidden = false
+  if (!api.netOnline()) { ul.innerHTML = ''; msg.textContent = 'Sin conexión: sólo se busca en tu música.'; return }
+  msg.textContent = 'Buscando en internet…'
+  netTimer = setTimeout(async () => {
+    try {
+      const res = await api.netSearch(q.trim())
+      if (my !== netSeq) return
+      // las que ya tienes descargadas no se repiten; las de tu biblioteca de internet son las mismas
+      const list = Online.dedupe(res, allSongs, songKey).slice(0, 10).map(s => songByPath.get(s.path) || s)
+      ul.innerHTML = ''
+      list.forEach(s => ul.appendChild(searchRow(s)))
+      msg.textContent = list.length ? '' : `Nada en internet para "${q.trim()}".`
+    } catch (e) {
+      if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.' }
+    }
+  }, 400)
+}
+$('search-net').addEventListener('click', e => {
+  const li = e.target.closest('.srow')
+  if (!li || e.target.closest('.link')) return
+  if (e.target.closest('.srow-like')) { toggleLike(li._song); li.querySelector('.srow-like').classList.toggle('on', likedPaths.has(li._song.path)); return }
+  playSongAlone(li._song)
+})
+$('search-net').addEventListener('contextmenu', e => {
+  const li = e.target.closest('.srow')
+  if (!li) return
+  e.preventDefault()
+  openSongMenu(li._song, e.clientX, e.clientY)
+})
 
 function markSearchRows() {
   document.querySelectorAll('#search-songs .srow').forEach(li =>
