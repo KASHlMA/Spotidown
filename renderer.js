@@ -12,6 +12,7 @@ const $ = id => document.getElementById(id)
 
 // ── Iconos ────────────────────────────────────────────────────────────────────
 const I = {
+  history:   '<path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/>',
   play:      '<path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/>',
   pause:     '<path d="M5.7 3a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7H5.7zm10 0a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-2.6z"/>',
   note:      '<path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/>',
@@ -854,7 +855,7 @@ async function similarSongs(seed) {
 
 // ── Navegación ────────────────────────────────────────────────────────────────
 function viewKey(v) { return `${v.name}:${v.key ?? v.q ?? ''}` }
-function viewKind(v) { return v.name === 'home' || v.name === 'lyrics' || v.name === 'search' || v.name === 'stats' ? v.name : 'collection' }
+function viewKind(v) { return ['home', 'lyrics', 'search', 'stats', 'history'].includes(v.name) ? v.name : 'collection' }
 
 function navigate(v) {
   if (viewKey(v) === viewKey(view)) return
@@ -880,7 +881,7 @@ function goForward() {
 
 function renderView() {
   const kind = viewKind(view)
-  for (const k of ['home', 'search', 'collection', 'lyrics', 'stats']) $('view-' + k).hidden = k !== kind
+  for (const k of ['home', 'search', 'collection', 'lyrics', 'stats', 'history']) $('view-' + k).hidden = k !== kind
   $('btn-home').classList.toggle('active', kind === 'home')
   $('btn-lyrics').classList.toggle('active', kind === 'lyrics')
   $('btn-back').disabled = !histBack.length
@@ -897,6 +898,7 @@ function renderView() {
   else if (kind === 'search') buildSearch()
   else if (kind === 'collection') openCollection()
   else if (kind === 'stats') buildStats()
+  else if (kind === 'history') buildHistory()
   else { curLyric = -1; syncLyrics(audio.currentTime, true) }
   markSidebar()
 }
@@ -941,6 +943,8 @@ function renderSidebar() {
       th => { th.classList.add('tile-liked'); th.innerHTML = svg(I.heartFill) })
     add('songs:', { name: 'songs' }, 'Todas las canciones', `Playlist • ${nSongs(allSongs.length)}`,
       th => { th.classList.add('tile-songs'); th.innerHTML = svg(I.note) })
+    add('history:', { name: 'history' }, 'Historial', 'Lo que escuchaste, por fecha',
+      th => { th.classList.add('tile-history'); th.innerHTML = svg(I.history) })
   }
 
   sidebarGenreIds = ''
@@ -2318,6 +2322,7 @@ function buildStats() {
   const empty = !d.listens
   $('stats').innerHTML = `
     <h1 class="st-title">Tus estadísticas</h1>
+    <button class="st-history" id="st-history">${svg(I.history, 20)}<span>Ver tu historial por fecha</span></button>
     <div class="st-chips">${[['week', 'Semana'], ['month', 'Mes'], ['all', 'Siempre']]
       .map(([k, l]) => `<button class="chip${k === statsPeriod ? ' active' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
     <div class="st-hero">
@@ -2378,6 +2383,53 @@ $('stats').addEventListener('pointerover', e => {
   if (col && tip) tip.textContent = col.dataset.tip
 })
 $('home-stats').addEventListener('click', () => navigate({ name: 'stats' }))
+
+// ── Historial: lo que escuchaste (30 s o más, como en las estadísticas), por día ──
+const HISTORY_CTX = { key: 'history:', title: 'Historial' }
+let historyShown = 300   // escuchas que se pintan; "Ver más" agrega otras tantas
+function historyDayName(ts) {
+  const d = new Date(ts), today = new Date()
+  const diff = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 864e5)
+  if (diff === 0) return 'Hoy'
+  if (diff === 1) return 'Ayer'
+  const txt = d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', ...(d.getFullYear() !== today.getFullYear() && { year: 'numeric' }) })
+  return txt.charAt(0).toUpperCase() + txt.slice(1)
+}
+function buildHistory() {
+  const rows = []
+  for (let i = listens.length - 1; i >= 0 && rows.length < historyShown; i--) {
+    const [p, ts, secs] = listens[i]
+    const song = songByPath.get(p)
+    if (song && secs >= 30) rows.push({ song, ts })
+  }
+  const days = []
+  for (const r of rows) {
+    const name = historyDayName(r.ts)
+    if (days[days.length - 1]?.name !== name) days.push({ name, rows: [] })
+    days[days.length - 1].rows.push(r)
+  }
+  const hour = ts => new Date(ts).toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' })
+  const img = src => `<div class="st-img">${src ? `<img src="${src}" alt="" loading="lazy">` : svg(I.note)}</div>`
+  const more = rows.length === historyShown && listens.length > historyShown
+  $('history').innerHTML = `<h1 class="st-title">Historial</h1>` + (days.length ? days.map((d, di) => `
+    <section class="st-sec hist-day">
+      <h2>${esc(d.name)}<small>${nSongs(d.rows.length)}</small></h2>
+      ${d.rows.map((r, ri) => `<button class="st-row${r.song === currentSong ? ' playing' : ''}" data-day="${di}" data-i="${ri}">${img(r.song.cover)}
+        <div class="st-txt"><b>${esc(r.song.title)}</b><span>${esc(r.song.artist || '')}</span></div><em>${hour(r.ts)}</em></button>`).join('')}
+    </section>`).join('') + (more ? '<button class="chip hist-more" id="hist-more">Ver más</button>' : '')
+    : '<p class="st-empty">Todavía no hay nada en tu historial. Cada canción se guarda aquí cuando la oyes 30 segundos.</p>')
+  $('history')._days = days
+}
+$('history').addEventListener('click', e => {
+  if (e.target.closest('#hist-more')) { historyShown += 300; buildHistory(); return }
+  const row = e.target.closest('[data-day]')
+  if (!row) return
+  const day = $('history')._days[+row.dataset.day]
+  // Suena esa canción y después las que siguieron ese día, en el orden en que las oíste
+  const list = day.rows.slice(0, +row.dataset.i + 1).reverse().map(r => r.song)
+  playList(list, 0, HISTORY_CTX)
+})
+$('stats').addEventListener('click', e => { if (e.target.closest('#st-history')) navigate({ name: 'history' }) })
 function fillHomeStats() {
   const d = statsData('week')
   $('home-stats').innerHTML = `<div class="sc-num"><b>${fmtMin(d.total)}</b><span>min esta semana</span></div>

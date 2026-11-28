@@ -147,6 +147,7 @@ img { display: block; }
 .lib-list li.playing .lib-name { color: var(--accent); }
 .lib-status { font-size: 11px; color: var(--t3); padding: 4px 24px 12px; flex-shrink: 0; }
 
+.tile-history { background: linear-gradient(135deg, #0d73ec, #8d67ab) !important; color: #fff !important; }
 .tile-liked { background: linear-gradient(135deg, #450af5, #8e8ee5 60%, #c4efd9) !important; color: #fff !important; }
 .tile-songs { background: linear-gradient(135deg, #5a0a12, #e8333c) !important; color: #fff !important; }
 .tile-genre { color: rgba(255,255,255,.9) !important; }
@@ -776,6 +777,11 @@ body.is-playing .eq i { animation: eq .8s ease-in-out infinite alternate; }
 .st-col small { position: absolute; bottom: -20px; font-size: 11px; color: var(--t3); white-space: nowrap; }
 .st-max { position: absolute; top: -2px; font-size: 11px; font-weight: 700; color: var(--white); white-space: nowrap; }
 .st-sec .st-chart { margin-bottom: 26px; }
+.st-history { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; margin-bottom: 20px; border-radius: 10px; background: var(--elev); color: var(--white); font-weight: 700; text-align: left; }
+.hist-day h2 { display: flex; align-items: baseline; gap: 10px; }
+.hist-day h2 small { font-size: 13px; font-weight: 400; color: var(--t2); }
+.st-row.playing .st-txt b { color: var(--accent-hi); }
+.hist-more { display: block; margin: 0 auto 20px; }
 .st-row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 0; text-align: left; color: var(--white); }
 .st-n { width: 18px; text-align: center; color: var(--t2); font-weight: 700; }
 .st-img { width: 48px; height: 48px; border-radius: 4px; overflow: hidden; background: var(--hl); flex: none; display: flex; align-items: center; justify-content: center; color: var(--t3); }
