@@ -12,6 +12,7 @@ const $ = id => document.getElementById(id)
 
 // ── Iconos ────────────────────────────────────────────────────────────────────
 const I = {
+  check:     '<path d="M9.6 16.6 5.3 12.3l1.4-1.4 2.9 2.9 7.7-7.7 1.4 1.4z"/>',
   download:  '<path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3 1.4 1.42L12 17.41l-5.7-5.7 1.4-1.42 3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14v2H5z"/>',
   history:   '<path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/>',
   play:      '<path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/>',
@@ -1431,6 +1432,14 @@ function makeBestCard(b) {
   return el
 }
 
+// Circulito rojo con ✓ en las descargadas (sólo en el celular, donde hay de internet); mientras se
+// descarga, un anillo que se va llenando
+function dlBadge(s) {
+  if (!api.netSearch) return ''
+  if (netDownloading.has(s.path)) return `<span class="dl-badge prog" style="--p:${netDownloading.get(s.path)}"></span>`
+  return s.online ? '' : `<span class="dl-badge">${svg(I.check, 12)}</span>`
+}
+
 function searchRow(s) {
   const li = document.createElement('li')
   li.className = 'srow' + (s === currentSong ? ' playing' : '')
@@ -1444,11 +1453,11 @@ function searchRow(s) {
   th.appendChild(ov)
   const tx = document.createElement('div')
   tx.className = 'mini-text'
-  tx.innerHTML = `<div class="mini-title">${esc(s.title)}</div><div class="mini-sub">${artistLinks(s.artist)}</div>`
+  tx.innerHTML = `<div class="mini-title">${esc(s.title)}</div><div class="mini-sub">${dlBadge(s)}${artistLinks(s.artist)}</div>`
   const end = document.createElement('div')
   end.className = 'srow-end'
   const liked = likedPaths.has(s.path)
-  end.innerHTML = (s.online && api.netDownload ? `<button class="srow-dl" title="Descargar">${netDownloading.has(s.path) ? netDownloading.get(s.path) + '%' : svg(I.download)}</button>` : '') +
+  end.innerHTML = (s.online && api.netDownload && !netDownloading.has(s.path) ? `<button class="srow-dl" title="Descargar">${svg(I.download)}</button>` : '') +
                   `<button class="like-btn srow-like${liked ? ' on' : ''}" title="Me gusta">${svg(liked ? I.heartFill : I.heart)}</button>` +
                   `<span>${s.duration ? fmtTime(s.duration) : ''}</span>`
   li.append(th, tx, end)
@@ -1470,6 +1479,7 @@ function buildSearch() {
   bestBox.closest('section').hidden = !best
   if (best) bestBox.appendChild(makeBestCard(best))
 
+  searchLocalCount = m.songs.length
   $('search-songs-wrap').hidden = !m.songs.length
   $('search-all').hidden = m.songs.length <= 5
   $('search-all').textContent = `Mostrar todas (${m.songs.length})`
@@ -1491,12 +1501,13 @@ function buildSearch() {
 
 // ── Buscar en internet (sólo en el celular: api.netSearch) ──
 // Se busca 400 ms después de dejar de escribir; si llega una respuesta vieja se ignora
-let netSeq = 0, netTimer = 0
+let netSeq = 0, netTimer = 0, searchLocalCount = 0
 function searchNet(q) {
-  const wrap = $('search-net-wrap'), ul = $('search-net'), msg = $('search-net-msg')
+  const wrap = $('search-songs-wrap'), ul = $('search-net'), msg = $('search-net-msg')
   clearTimeout(netTimer)
   const my = ++netSeq
-  if (!api.netSearch || !q || q.trim().length < 2) { wrap.hidden = true; return }
+  ul.innerHTML = ''; msg.textContent = ''
+  if (!api.netSearch || !q || q.trim().length < 2) return
   wrap.hidden = false
   if (!api.netOnline()) { ul.innerHTML = ''; msg.textContent = 'Sin conexión: sólo se busca en tu música.'; return }
   msg.textContent = 'Buscando en internet…'
@@ -1508,7 +1519,8 @@ function searchNet(q) {
       const list = Online.dedupe(res, allSongs, songKey).slice(0, 10).map(s => songByPath.get(s.path) || s)
       ul.innerHTML = ''
       list.forEach(s => ul.appendChild(searchRow(s)))
-      msg.textContent = list.length ? '' : `Nada en internet para "${q.trim()}".`
+      msg.textContent = ''
+      wrap.hidden = !list.length && !searchLocalCount
     } catch (e) {
       if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.' }
     }
@@ -1819,7 +1831,7 @@ function vsUpdateRow(li, i) {
     li._song = s
     li._ver  = s.metaLoaded
     r.title.textContent = s.title || ''
-    r.artist.innerHTML  = artistLinks(s.artist)
+    r.artist.innerHTML  = dlBadge(s) + artistLinks(s.artist)
     r.album.innerHTML   = `<span class="link" data-album="${esc(albumKey(s))}">${esc(s.album || folderName(s))}</span>`
     r.dur.textContent   = s.duration ? fmtTime(s.duration) : ''
   }
@@ -2037,8 +2049,12 @@ if (api.onNetProgress) api.onNetProgress(({ id, pct }) => {
   const p = Online.PREFIX + id
   if (!netDownloading.has(p)) return
   netDownloading.set(p, pct)
-  const b = document.querySelector(`#search-net li[data-path="${CSS.escape(p)}"] .srow-dl`)
-  if (b) b.textContent = pct + '%'
+  const li = document.querySelector(`#search-net li[data-path="${CSS.escape(p)}"]`)
+  if (!li) return
+  let ring = li.querySelector('.dl-badge')
+  if (!ring) { li.querySelector('.mini-sub')?.insertAdjacentHTML('afterbegin', '<span class="dl-badge prog"></span>'); ring = li.querySelector('.dl-badge') }
+  ring?.style.setProperty('--p', pct)
+  li.querySelector('.srow-dl')?.remove()
 })
 async function netDownload(song) {
   if (!song?.online || netDownloading.has(song.path)) return

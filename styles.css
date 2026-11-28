@@ -816,3 +816,10 @@ body.is-playing .eq i { animation: eq .8s ease-in-out infinite alternate; }
 .search-net-msg:empty { display: none; }
 .srow-dl { color: var(--t2); display: flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; font-size: 12px; }
 .srow-dl svg { width: 20px; height: 20px; }
+/* Descargadas: circulito rojo con ✓ (como Spotify); al descargar, anillo que se llena */
+.dl-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; height: 14px; border-radius: 50%;
+  background: #e8333c; color: #fff; margin-right: 6px; vertical-align: -2px; }
+.dl-badge svg { width: 11px; height: 11px; }
+.dl-badge.prog { background: conic-gradient(#e8333c calc(var(--p, 0) * 1%), rgba(255,255,255,.22) 0);
+  -webkit-mask: radial-gradient(circle, transparent 3.5px, #000 4px); mask: radial-gradient(circle, transparent 3.5px, #000 4px); }
+#search-net:empty { display: none; }
