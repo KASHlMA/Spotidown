@@ -693,14 +693,15 @@ function setAudioFeat(path, d) {
 // Se mide la canción que suena y la siguiente, una a la vez, y se guarda por canción
 let mixFeat = {}
 const mixReady = (api.mixCached ? api.mixCached() : Promise.resolve({})).then(c => { mixFeat = c || {} }).catch(() => {})
-const mixJobs = new Map()   // ruta → promesa del análisis en curso
-let mixChain = Promise.resolve()
+const mixJobs = new Map()   // ruta → { promise, run } del análisis pendiente o en curso
+const mixQueue = []         // pendientes, en orden; los urgentes (la que suena y la siguiente) van adelante
+let mixRunning = false
 let voxBroken = false   // si el modelo de voz no carga, no se reintenta en esta sesión
 const mixWrap = rec => rec && rec.rhythm ? { rhythm: rec.rhythm, key: rec.key, voice: rec.voice ? Vox.voiceSpan(rec.voice) : null } : null
 // Lo que ya está medido (para ordenar un bloque de Nat sin esperar)
 function mixCacheSync(song) {
   const rec = mixFeat[song.path]
-  return rec && rec.mtime === song.mtime ? mixWrap(rec) : null
+  try { return rec && rec.mtime === song.mtime ? mixWrap(rec) : null } catch { return null }
 }
 async function decodeMono(bytes, sr) {
   const b = await new OfflineAudioContext(1, 1, sr).decodeAudioData(bytes)
@@ -708,35 +709,65 @@ async function decodeMono(bytes, sr) {
   for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < x.length; i++) x[i] += d[i] / b.numberOfChannels }
   return x
 }
-// SongInfo de la canción (del caché o midiéndola); null si no se pudo
-function mixInfo(song) {
-  if (!song || !api.fileBytes) return Promise.resolve(null)
-  if (mixJobs.has(song.path)) return mixJobs.get(song.path)
-  const job = mixChain = mixChain.then(async () => {
-    await mixReady
-    let rec = mixFeat[song.path]
+async function analyzeForMix(song) {
+  await mixReady
+  let rec = mixFeat[song.path]
+  try {
     if (rec && rec.mtime === song.mtime && (rec.voice || voxBroken)) return mixWrap(rec)
-    try {
-      const bytes = await api.fileBytes(song.path)
-      if (!rec || rec.mtime !== song.mtime) {
-        const x = await decodeMono(bytes.slice(0), MixAnalysis.SR)
-        rec = { mtime: song.mtime, rhythm: MixAnalysis.analyzeRhythm(x, MixAnalysis.SR), key: { camelot: MixAnalysis.detectKey(x, MixAnalysis.SR).camelot } }
-      }
-      // Dónde cantan: sólo el primer y el último minuto (es lo que importa para mezclar)
+    const bytes = await api.fileBytes(song.path)
+    if (!rec || rec.mtime !== song.mtime) {
+      const x = await decodeMono(bytes.slice(0), MixAnalysis.SR)
+      rec = { mtime: song.mtime, rhythm: MixAnalysis.analyzeRhythm(x, MixAnalysis.SR), key: { camelot: MixAnalysis.detectKey(x, MixAnalysis.SR).camelot } }
+    }
+    // Dónde cantan: sólo el primer y el último minuto (es lo que importa para mezclar). Si el modelo
+    // no carga se deja de intentar; si falla con una canción, sólo esa se queda sin datos de voz
+    if (!voxBroken) {
+      try { await Vox.load() } catch (e) { voxBroken = true; console.warn('Mezclas: el modelo de voz no cargó', e.message) }
       if (!voxBroken) try {
         const y = await decodeMono(bytes.slice(0), Mel.SR), dur = y.length / Mel.SR
         rec.voice = await Vox.timeline(y, dur > 130 ? [{ from: 0, to: 60 }, { from: dur - 60, to: dur }] : [{ from: 0, to: dur }])
-      } catch (e) { voxBroken = true; console.warn('Mezclas: sin datos de voz para', song.title, e.message) }
-      mixFeat[song.path] = rec
-      api.mixSave(song.path, rec)
-      return mixWrap(rec)
-    } catch (e) {
-      console.warn('Mezclas: no se pudo analizar', song.title, e.message)
-      return rec ? mixWrap(rec) : null
+      } catch (e) { console.warn('Mezclas: sin datos de voz para', song.title, e.message) }
     }
-  }).finally(() => mixJobs.delete(song.path))
+    mixFeat[song.path] = rec
+    api.mixSave(song.path, rec)
+    return mixWrap(rec)
+  } catch (e) {
+    console.warn('Mezclas: no se pudo analizar', song.title, e.message)
+    try { return rec ? mixWrap(rec) : null } catch { return null }
+  }
+}
+async function mixPump() {
+  if (mixRunning) return
+  mixRunning = true
+  while (mixQueue.length) {
+    const job = mixQueue.shift()
+    try { job.resolve(await analyzeForMix(job.song)) } catch { job.resolve(null) }
+    mixJobs.delete(job.song.path)
+  }
+  mixRunning = false
+}
+// SongInfo de la canción (del caché o midiéndola); null si no se pudo. urgent: la que suena y la
+// siguiente se miden antes que las de los bloques de Nat (que a lo mejor ni suenan)
+function mixInfo(song, { urgent = false } = {}) {
+  if (!song || !api.fileBytes) return Promise.resolve(null)
+  const have = mixJobs.get(song.path)
+  if (have) {
+    if (urgent) { have.urgent = true; const i = mixQueue.indexOf(have); if (i > 0) { mixQueue.splice(i, 1); mixQueue.unshift(have) } }
+    return have.promise
+  }
+  const job = { song }
+  job.promise = new Promise(r => { job.resolve = r })
   mixJobs.set(song.path, job)
-  return job
+  if (urgent) mixQueue.unshift(job)
+  else {
+    mixQueue.push(job)
+    // a lo mucho 12 sin prisa: las más viejas (de bloques que ya no van a sonar) se sueltan
+    const lazy = mixQueue.filter(j => !j.urgent)
+    if (lazy.length > 12) { const drop = lazy[0]; mixQueue.splice(mixQueue.indexOf(drop), 1); mixJobs.delete(drop.song.path); drop.resolve(null) }
+  }
+  job.urgent = urgent
+  mixPump()
+  return job.promise
 }
 
 // ── Mezclas: cuándo y cómo (mix-plan.js elige, mixer.js toca) ──
@@ -759,6 +790,7 @@ function gaplessPair(a, b, A) {
 }
 function mixTick() {
   if (!mixOn || mixer.busy || audio.paused || !currentSong || repeatMode === 2) return
+  if (sleepTimer?.endOfSong) return   // apagado al terminar la canción: esta termina sola y se detiene
   const ni = upcoming(1)[0]
   if (ni == null) return   // fin de la lista (o del bloque de Nat): sin mezcla
   const cur = currentSong, next = filtered[ni], key = cur.path + '>' + next.path
@@ -766,9 +798,9 @@ function mixTick() {
   if (mixPlanFor !== key) {
     mixPlanFor = key
     mixPlan = null
-    Promise.all([mixInfo(cur), mixInfo(next)]).then(([A, B]) => {
+    Promise.all([mixInfo(cur, { urgent: true }), mixInfo(next, { urgent: true })]).then(([A, B]) => {
       if (mixPlanFor === key) mixPlan = MixPlan.choosePlan(A, B, { gapless: gaplessPair(cur, next, A) })
-    })
+    }).catch(() => {})
   }
   const dur = audio.duration
   if (!isFinite(dur) || dur <= 0) return
@@ -1868,7 +1900,7 @@ function setSleepTimer(min) {   // 0 = quitar, -1 = al terminar la canción
   clearTimeout(sleepTimer?.t)
   sleepTimer = !min ? null
     : min < 0 ? { endOfSong: true }
-    : { until: Date.now() + min * 60000, t: setTimeout(() => { sleepTimer = null; audio.pause() }, min * 60000) }
+    : { until: Date.now() + min * 60000, t: setTimeout(() => { sleepTimer = null; userPause() }, min * 60000) }
   notify(!min ? 'Apagado automático desactivado'
     : min < 0 ? 'La música se apaga al terminar esta canción' : `La música se apaga en ${min} min`)
 }
