@@ -689,6 +689,56 @@ function setAudioFeat(path, d) {
   else audioFeat.set(path, { styles: d.styles, moods: d.moods, vec: decodeVec(d.emb), lyr: d.lyr })
 }
 
+// ── Análisis para las mezclas (ritmo, tono y dónde cantan; mix-analysis.js, vox.js) ──
+// Se mide la canción que suena y la siguiente, una a la vez, y se guarda por canción
+let mixFeat = {}
+const mixReady = (api.mixCached ? api.mixCached() : Promise.resolve({})).then(c => { mixFeat = c || {} }).catch(() => {})
+const mixJobs = new Map()   // ruta → promesa del análisis en curso
+let mixChain = Promise.resolve()
+let voxBroken = false   // si el modelo de voz no carga, no se reintenta en esta sesión
+const mixWrap = rec => rec && rec.rhythm ? { rhythm: rec.rhythm, key: rec.key, voice: rec.voice ? Vox.voiceSpan(rec.voice) : null } : null
+// Lo que ya está medido (para ordenar un bloque de Nat sin esperar)
+function mixCacheSync(song) {
+  const rec = mixFeat[song.path]
+  return rec && rec.mtime === song.mtime ? mixWrap(rec) : null
+}
+async function decodeMono(bytes, sr) {
+  const b = await new OfflineAudioContext(1, 1, sr).decodeAudioData(bytes)
+  const x = new Float32Array(b.length)
+  for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < x.length; i++) x[i] += d[i] / b.numberOfChannels }
+  return x
+}
+// SongInfo de la canción (del caché o midiéndola); null si no se pudo
+function mixInfo(song) {
+  if (!song || !api.fileBytes) return Promise.resolve(null)
+  if (mixJobs.has(song.path)) return mixJobs.get(song.path)
+  const job = mixChain = mixChain.then(async () => {
+    await mixReady
+    let rec = mixFeat[song.path]
+    if (rec && rec.mtime === song.mtime && (rec.voice || voxBroken)) return mixWrap(rec)
+    try {
+      const bytes = await api.fileBytes(song.path)
+      if (!rec || rec.mtime !== song.mtime) {
+        const x = await decodeMono(bytes.slice(0), MixAnalysis.SR)
+        rec = { mtime: song.mtime, rhythm: MixAnalysis.analyzeRhythm(x, MixAnalysis.SR), key: { camelot: MixAnalysis.detectKey(x, MixAnalysis.SR).camelot } }
+      }
+      // Dónde cantan: sólo el primer y el último minuto (es lo que importa para mezclar)
+      if (!voxBroken) try {
+        const y = await decodeMono(bytes.slice(0), Mel.SR), dur = y.length / Mel.SR
+        rec.voice = await Vox.timeline(y, dur > 130 ? [{ from: 0, to: 60 }, { from: dur - 60, to: dur }] : [{ from: 0, to: dur }])
+      } catch (e) { voxBroken = true; console.warn('Mezclas: sin datos de voz para', song.title, e.message) }
+      mixFeat[song.path] = rec
+      api.mixSave(song.path, rec)
+      return mixWrap(rec)
+    } catch (e) {
+      console.warn('Mezclas: no se pudo analizar', song.title, e.message)
+      return rec ? mixWrap(rec) : null
+    }
+  }).finally(() => mixJobs.delete(song.path))
+  mixJobs.set(song.path, job)
+  return job
+}
+
 let audioDirty = 0
 async function analyzeAudio(files) {
   const cached = await api.audioCached()

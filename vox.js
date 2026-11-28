@@ -23,7 +23,8 @@
       if (!root.ort) await loadScript(base + ORT_DIR + 'ort.wasm.min.js')
       const ort = root.ort
       ort.env.wasm.numThreads = 1          // un hilo: no le quita fuerza a la música ni a la interfaz
-      ort.env.wasm.wasmPaths = base + ORT_DIR
+      // dirección completa: con una ruta suelta ('node_modules/…') el import la toma como nombre de paquete
+      ort.env.wasm.wasmPaths = new URL(base + ORT_DIR, location.href).href
       const [effnet, voice] = await Promise.all([EFFNET, VOICE].map(m => ort.InferenceSession.create(base + m, { executionProviders: ['wasm'] })))
       return { ort, effnet, voice }
     })()

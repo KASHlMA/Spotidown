@@ -57,7 +57,7 @@ app.whenReady().then(() => {
   watchMusicDir()
 })
 app.on('window-all-closed', () => app.quit())
-app.on('before-quit', () => { lastfm.flush(); saveAudio() })
+app.on('before-quit', () => { lastfm.flush(); saveAudio(); saveMix() })
 
 // ── Acceso directo en escritorio ──────────────────────────────────────────────
 function createShortcut() {
@@ -260,11 +260,36 @@ function startAudioWorker() {
 
 ipcMain.handle('audio-cached', () => loadAudio().songs)
 
+// ── IPC: análisis para las mezclas (ritmo, tono, dónde cantan). Lo hace la app (mix-analysis.js,
+// vox.js); aquí sólo se guarda por canción y se le dan los bytes del archivo (fetch no lee file://)
+const MIX_PATH = path.join(app.getPath('userData'), 'mix-features.json')
+let mixStore = null, mixTimer = null
+function loadMix() {
+  if (mixStore) return mixStore
+  try { mixStore = JSON.parse(fs.readFileSync(MIX_PATH, 'utf8')) } catch {}
+  if (!mixStore?.songs) mixStore = { version: 1, songs: {} }
+  return mixStore
+}
+function saveMix() {
+  clearTimeout(mixTimer)
+  mixTimer = null
+  if (!mixStore) return
+  try { fs.writeFileSync(MIX_PATH, JSON.stringify(mixStore)) } catch (e) { console.error('mix save error:', e.message) }
+}
+ipcMain.handle('file-bytes', async (_, p) => { const b = await fs.promises.readFile(p); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) })
+ipcMain.handle('mix-cached', () => loadMix().songs)
+ipcMain.on('mix-save', (_, p, rec) => {
+  loadMix().songs[p] = rec
+  if (!mixTimer) mixTimer = setTimeout(saveMix, 5000)   // a lo mucho un guardado cada 5 s
+})
+
 // files = toda la biblioteca [{ path, mtime }]: se limpia lo borrado y se encola lo nuevo
 ipcMain.handle('audio-analyze', (_, files) => {
   const store = loadAudio()
   const alive = new Set(files.map(f => f.path))
   for (const p of Object.keys(store.songs)) if (!alive.has(p)) delete store.songs[p]
+  const mix = loadMix().songs
+  for (const p of Object.keys(mix)) if (!alive.has(p)) delete mix[p]
   const todo = files.filter(f => store.songs[f.path]?.mtime !== f.mtime)
   // Analizadas antes de que existiera el ánimo por letra: sólo falta leer la letra
   const lyrics = files.filter(f => { const s = store.songs[f.path]; return s?.mtime === f.mtime && !s.error && s.lyr === undefined })
