@@ -2000,8 +2000,20 @@ function setRight(mode) {
 
 // ── Me gusta ──────────────────────────────────────────────────────────────────
 // ── Canciones de internet en tu biblioteca (catálogo, sin descargar) ──
-let netCat = { version: 1, songs: {} }
+let netCat = { version: 1, songs: {} }, netCatLoaded = false
 const netSongFromCatalog = (p, m) => ({ ...Online.toSong({ id: p.slice(Online.PREFIX.length), ...m, thumb: m.cover }), mtime: 0 })
+// Las de internet que escuchaste (aunque no les des like) para que salgan en tu historial y tus
+// estadísticas: se registran por su ruta, sin meterlas a tu biblioteca. Las últimas 500
+let netSeen = load('netSeen', {})
+function netSeenAdd(song) {
+  if (!song?.online || netSeen[song.path]) return
+  const { title, artist, album, duration, cover } = song
+  netSeen[song.path] = { title, artist, album, duration, cover, at: Date.now() }
+  const keys = Object.keys(netSeen)
+  if (keys.length > 500) for (const k of keys.sort((a, b) => netSeen[a].at - netSeen[b].at).slice(0, keys.length - 500)) delete netSeen[k]
+  save('netSeen', netSeen)
+  if (!songByPath.has(song.path)) songByPath.set(song.path, song)
+}
 function netKeep(song) {
   if (!song?.online || netCat.songs[song.path]) return
   netCat = Online.addToCatalog(netCat, song)
@@ -2165,7 +2177,14 @@ function loadAndPlay(idx) {
   if (audioCtx.state === 'suspended') audioCtx.resume()
   netLoad++
   netRetry = null
-  if (song.online) { playOnline(song); return }
+  if (song.online) {
+    // la anterior se calla ya: si no, seguía sonando (y contando, mezclándose o terminando) mientras
+    // llegaba el enlace de la nueva
+    audio.pause(); audio.removeAttribute('src'); audio.load()
+    netSeenAdd(song)
+    playOnline(song)
+    return
+  }
   audio.src = toFileUrl(song.path)
   audio.play().catch(err => {
     // AbortError = se pidió otra canción antes de que ésta empezara (saltar rápido)
@@ -2185,7 +2204,7 @@ async function playOnline(song, resumeAt = 0) {
   const my = ++netLoad
   $('bar-song-artist').textContent = netRetry ? 'Reconectando…' : 'Cargando de internet…'
   try {
-    const r = await api.netStream(song.id)
+    const r = await withTimeout(api.netStream(song.id), 12000)   // un "conectado pero sin datos" cuenta como falla
     if (my !== netLoad || song !== currentSong) return
     audio.src = r.url
     if (resumeAt) audio.currentTime = resumeAt
@@ -2210,8 +2229,7 @@ function netFailed(song) {
   }
   netRetry = null
   notify(`No se pudo cargar de internet: ${song.title}`)
-  if (upcoming(1).length) nextSong()
-  else audio.pause()
+  nextSong()   // si era la última: sigue el siguiente bloque de Nat o la radio
 }
 audio.addEventListener('error', () => { if (currentSong?.online && audio.src.startsWith('http')) netFailed(currentSong) })
 // Sin datos el audio se queda "esperando" sin marcar error: 12 s sin avanzar cuenta como falla
@@ -4481,11 +4499,15 @@ if ('mediaSession' in navigator) {
 }
 
 // ── Library ───────────────────────────────────────────────────────────────────
-async function scanLibrary() {
+// Una lectura de la biblioteca a la vez (dos encimadas podían dejar la vieja al final y desaparecer
+// una canción recién descargada)
+let scanChain = Promise.resolve()
+function scanLibrary() { return (scanChain = scanChain.then(scanLibraryNow, scanLibraryNow)) }
+async function scanLibraryNow() {
   setStatus('Cargando biblioteca…')
 
   const [cache, files, cat] = await Promise.all([api.loadCache(), api.scanMusic(), api.netCatalog ? api.netCatalog() : null])
-  if (cat) netCat = cat
+  if (cat && !netCatLoaded) { netCat = cat; netCatLoaded = true }   // después, lo que está en memoria manda
   // cache = { version: 1, songs: { path → { title, artist, album, duration, mtime } } }
   // files = [{ path, mtime }]
 
@@ -4519,6 +4541,7 @@ async function scanLibrary() {
   // Las de internet que están en tu biblioteca (sin descargar)
   for (const [p, m] of Object.entries(netCat.songs)) allSongs.push(prevMap.get(p) || netSongFromCatalog(p, m))
   songByPath  = new Map(allSongs.map(s => [s.path, s]))
+  for (const [p, m] of Object.entries(netSeen)) if (!songByPath.has(p)) songByPath.set(p, prevMap.get(p) || netSongFromCatalog(p, m))
   groupsCache = null
   refreshLibraryViews()
   setStatus(`${allSongs.length} canciones`)

@@ -70,7 +70,7 @@
     }
 
     async function startIncoming(my, startNext) {
-      const playing = once(audio, 'playing', 5000)
+      const playing = once(audio, 'playing', 15000)   // una de internet puede tardar en llegar
       startNext()
       await playing
       return my === token && !audio.paused
