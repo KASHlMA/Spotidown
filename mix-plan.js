@@ -54,7 +54,58 @@
       why: `mezcla de ${beats} golpes${tono}` }
   }
 
-  const api = { camelotCompatible, choosePlan }
+  // ── Orden de un bloque de DJ Nat ──
+  // Qué tan bien se mezclan A → B: larga 3, corte 1, sin análisis 0; +1 si el tono combina y +0.5 si
+  // los ritmos casi no se tienen que ajustar (< 3 %)
+  function pairScore(A, B) {
+    if (!A?.rhythm || !B?.rhythm) return 0
+    const p = choosePlan(A, B)
+    let s = p.mode === 'A' ? 3 : p.mode === 'C' ? 1 : 0
+    if (A.key && B.key && camelotCompatible(A.key.camelot, B.key.camelot)) s += 1
+    if (p.mode === 'A' && Math.abs(p.rate - 1) < 0.03) s += 0.5
+    return s
+  }
+
+  // Mismas canciones, en el orden que más mezclas buenas da: se arma pegando a cada una la que mejor
+  // le sigue y luego se prueba intercambiar pares mientras mejore. Las que no tienen análisis, al final
+  function orderBlock(songs, infoOf, { keepFirst = false } = {}) {
+    if (songs.length < 3) return [...songs]
+    const known = [], unknown = []
+    songs.forEach((s, i) => ((keepFirst && i === 0) || infoOf(s) ? known : unknown).push(s))
+    const memo = new Map()
+    const score = (x, y) => {
+      const k = known.indexOf(x) + ',' + known.indexOf(y)
+      if (!memo.has(k)) memo.set(k, pairScore(infoOf(x), infoOf(y)))
+      return memo.get(k)
+    }
+    const total = list => list.slice(1).reduce((acc, y, i) => acc + score(list[i], y), 0)
+    const greedy = first => {
+      const out = [first], left = known.filter(s => s !== first)
+      while (left.length) {
+        const last = out[out.length - 1]
+        let bi = 0
+        for (let i = 1; i < left.length; i++) if (score(last, left[i]) > score(last, left[bi])) bi = i
+        out.push(left.splice(bi, 1)[0])
+      }
+      return out
+    }
+    let best = keepFirst ? greedy(known[0]) : known.map(greedy).reduce((p, q) => (total(q) > total(p) ? q : p))
+    let bestT = total(best)
+    for (let it = 0, improved = true; improved && it < 200; it++) {
+      improved = false
+      for (let i = keepFirst ? 1 : 0; i < best.length; i++) {
+        for (let j = i + 1; j < best.length; j++) {
+          const c = [...best];
+          [c[i], c[j]] = [c[j], c[i]]
+          const t = total(c)
+          if (t > bestT + 1e-9) { best = c; bestT = t; improved = true }
+        }
+      }
+    }
+    return [...best, ...unknown]
+  }
+
+  const api = { camelotCompatible, choosePlan, pairScore, orderBlock }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.MixPlan = api
 })(typeof self !== 'undefined' ? self : this)

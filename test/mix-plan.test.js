@@ -54,3 +54,32 @@ test('tono no compatible no impide A pero se anota', () => {
   const p = choosePlan(info({ bpm: 125, camelot: '8A', lastVoice: 140 }), info({ bpm: 125, camelot: '2B', firstVoice: 20 }), {})
   assert.equal(p.mode, 'A'); assert.match(p.why, /tono/)
 })
+
+const { orderBlock, pairScore } = require('../mix-plan')
+// 5 canciones: sólo se mezclan largo las vecinas en ritmo (100 → 105 → 110 → 115 → 120)
+const s = { 1: 100, 2: 115, 3: 105, 4: 120, 5: 110 }
+const songs = [1, 2, 3, 4, 5].map(id => ({ id }))
+const infoOf = x => (x.id === 6 ? null : info({ bpm: s[x.id] }))
+const total = list => list.slice(1).reduce((acc, x, i) => acc + pairScore(infoOf(list[i]), infoOf(x)), 0)
+
+test('pairScore: A vale 3, C vale 1, sin análisis 0', () => {
+  assert.equal(pairScore(info({ bpm: 100 }), info({ bpm: 105 })), 3)
+  assert.equal(pairScore(info({ bpm: 100 }), info({ bpm: 130 })), 1)
+  assert.equal(pairScore(null, info({ bpm: 100 })), 0)
+})
+test('ordena el bloque en la cadena que se mezcla mejor (1→3→5→2→4)', () => {
+  const out = orderBlock(songs, infoOf, { keepFirst: true })
+  assert.deepEqual(out.map(x => x.id), [1, 3, 5, 2, 4])
+  assert.equal(total(out), 12)
+})
+test('mismas canciones, mismo largo', () => {
+  const out = orderBlock(songs, infoOf, {})
+  assert.deepEqual(out.map(x => x.id).sort(), [1, 2, 3, 4, 5])
+})
+test('keepFirst deja la primera en su lugar', () => {
+  assert.equal(orderBlock([songs[1], songs[0], songs[2], songs[3], songs[4]], infoOf, { keepFirst: true })[0].id, 2)
+})
+test('las que no tienen análisis van al final', () => {
+  const out = orderBlock([...songs.slice(0, 2), { id: 6 }, ...songs.slice(2)], infoOf, { keepFirst: true })
+  assert.equal(out[out.length - 1].id, 6)
+})
