@@ -2228,7 +2228,7 @@ async function playOnline(song, resumeAt = 0) {
   const my = ++netLoad
   $('bar-song-artist').textContent = netRetry ? 'Reconectando…' : 'Cargando de internet…'
   try {
-    const r = await withTimeout(api.netStream(song.id), 12000)   // un "conectado pero sin datos" cuenta como falla
+    const r = await withTimeout(netStreamFor(song, !!resumeAt), 12000)   // un "conectado pero sin datos" cuenta como falla
     if (my !== netLoad || song !== currentSong) return
     audio.src = r.url
     if (resumeAt) audio.currentTime = resumeAt
@@ -2240,8 +2240,26 @@ async function playOnline(song, resumeAt = 0) {
     netFailed(song)
   }
 }
+// El enlace de la siguiente (si es de internet) se pide en cuanto empieza la actual: al darle
+// "siguiente" ya está listo (antes tardaba ~2 s). YouTube lo cambia cada pocas horas: vale 1 h
+const netStreamCache = new Map()   // id → { at, p }
+function netStreamFor(song, fresh = false) {
+  const c = netStreamCache.get(song.id)
+  if (!fresh && c && Date.now() - c.at < 3600000) return c.p
+  const p = api.netStream(song.id)
+  netStreamCache.set(song.id, { at: Date.now(), p })
+  p.catch(() => netStreamCache.delete(song.id))
+  return p
+}
+function netPrefetchNext() {
+  const ni = upcoming(1)[0], s = ni != null ? filtered[ni] : null
+  if (s?.online && api.netStream) netStreamFor(s).catch(() => {})
+}
+audio.addEventListener('playing', netPrefetchNext)
+
 function netFailed(song) {
   if (song !== currentSong) return
+  netStreamCache.delete(song.id)   // el enlace guardado pudo caducar: el reintento pide uno nuevo
   // primera falla: se anota dónde iba y desde cuándo; luego reintentos cada 3 s
   if (!netRetry || netRetry.path !== song.path) netRetry = { path: song.path, at: audio.currentTime || 0, since: Date.now() }
   if (Date.now() - netRetry.since < NET_RETRY_MS) {
