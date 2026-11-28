@@ -994,6 +994,15 @@ function navigate(v) {
   renderView()
 }
 
+// Al cambiar de pestaña en el celular: "atrás" sólo recorre lo que abriste en esa pestaña (antes se
+// mezclaban todas y te regresaba a páginas viejas de otras pestañas)
+function resetNavHistory() {
+  histBack = []
+  histFwd = []
+  $('btn-back').disabled = true
+  $('btn-fwd').disabled = true
+}
+
 function goBack() {
   if (!histBack.length) return
   histFwd.push(view)
@@ -1027,7 +1036,7 @@ function renderView() {
   else if (kind === 'search') buildSearch()
   else if (kind === 'collection') openCollection()
   else if (kind === 'stats') buildStats()
-  else if (kind === 'history') buildHistory()
+  else if (kind === 'history') { historyShown = 60; buildHistory() }
   else { curLyric = -1; syncLyrics(heardTime(), true) }
   markSidebar()
 }
@@ -1162,6 +1171,16 @@ function makeCard(g) {
   btn.addEventListener('click', e => { e.stopPropagation(); playList(g.songs, null, groupCtx(g)) })
   card.querySelector('.card-img-wrap').appendChild(btn)
   card.addEventListener('click', () => navigate({ name: g.kind, key: g.key }))
+  return card
+}
+
+// Álbum de YouTube Music (en Buscar): abre su página con sus canciones
+function makeNetAlbumCard(a) {
+  const card = document.createElement('div')
+  card.className = 'card'
+  card.innerHTML = `<div class="card-img-wrap"><div class="card-img">${a.thumb ? `<img src="${esc(a.thumb)}" alt="" loading="lazy">` : svg(I.disc)}</div></div>` +
+    `<div class="card-title">${esc(a.title)}</div><div class="card-sub">${esc(a.artist || 'Álbum')}</div>`
+  card.addEventListener('click', () => navigate({ name: 'netalbum', key: a.url, title: a.title, artist: a.artist, cover: a.thumb }))
   return card
 }
 
@@ -1533,12 +1552,28 @@ function searchNet(q) {
       // (buscar una canción que no tienes no mostraba nada aunque hubiera resultados de internet)
       if (list.length) $('search-top').hidden = false
       if (list.length >= 5) $('search-all').hidden = false   // "Mostrar todas" lleva también a las de internet
+      searchNetAlbums(q.trim(), my)
       if (!list.length && !searchLocalCount) $('search-empty').textContent = localEmpty
     } catch (e) {
       if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.'; if (!searchLocalCount) $('search-empty').textContent = localEmpty }
     }
   }, 400)
 }
+// Álbumes de internet en la fila de álbumes de Buscar (después de los tuyos)
+async function searchNetAlbums(q, my) {
+  if (!api.netAlbums) return
+  try {
+    const res = await api.netAlbums(q)
+    if (my !== netSeq) return
+    const row = $('search-albums')
+    row.querySelectorAll('.card.net').forEach(c => c.remove())
+    const mine = new Set([...row.querySelectorAll('.card-title')].map(t => fold(t.textContent)))
+    const ranked = Online.rankResults(res, q).filter(a => !mine.has(fold(a.title))).slice(0, 12)
+    for (const a of ranked) { const c = makeNetAlbumCard(a); c.classList.add('net'); row.appendChild(c) }
+    if (ranked.length) { row.closest('.shelf').hidden = false; $('search-top').hidden = false }
+  } catch {}
+}
+
 $('search-net').addEventListener('click', e => {
   const li = e.target.closest('.srow')
   if (!li || e.target.closest('.link')) return
@@ -1620,6 +1655,8 @@ function collectionFor(v) {
       const m = dailyMixes().find(x => x.key === v.key)
       return m && { type: 'Playlist', title: m.name, sub: m.artist, songs: m.songs, mosaic: `mix:${m.key}`, color: m.color }
     }
+    case 'netalbum':
+      return { type: 'Álbum', title: v.title, sub: v.artist, songs: [], icon: I.disc, empty: 'Cargando el álbum…' }
     case 'searchall':
       return { type: 'Canciones que coinciden con', title: v.q, songs: searchMatches(v.q).songs, icon: I.search, color: [60, 60, 60],
                empty: `No se encontraron canciones para "${v.q}".` }
@@ -1750,13 +1787,22 @@ $('col-search').addEventListener('input', e => {
 // (sólo en el celular). Se buscan una vez por artista o búsqueda y se agregan abajo
 const netExtra = new Map()   // viewKey → Song[] | 'cargando'
 function withNetExtra(v, c) {
-  if (!api.netSearch || !c || (v.name !== 'artist' && v.name !== 'searchall')) return c
+  if (!api.netSearch || !c || (v.name !== 'artist' && v.name !== 'searchall' && v.name !== 'netalbum')) return c
   const k = viewKey(v), have = netExtra.get(k)
   if (Array.isArray(have)) return { ...c, songs: [...c.songs, ...have], empty: have.length ? c.empty : 'No encontré canciones en internet.' }
   if (!have) {
     netExtra.set(k, 'cargando')
     const q = v.name === 'artist' ? c.title : v.q
-    api.netSearch(q, v.name === 'artist' ? 5 : 3).then(res => {
+    const get = v.name === 'netalbum' ? api.netAlbum(v.key, v.title) : api.netSearch(q, v.name === 'artist' ? 5 : 3)
+    get.then(res => {
+      // un álbum va completo y en su orden (las que ya tienes, con la tuya)
+      if (v.name === 'netalbum') {
+        const mine = new Map(allSongs.filter(s => !s.online).map(s => [songKey(s), s]))
+        const list = res.map(s => mine.get(songKey(s)) || songByPath.get(s.path) || s)
+        netExtra.set(k, list)
+        if (viewKey(view) === k) openCollection(true)
+        return
+      }
       let list = Online.rankResults(res, q)
       if (v.name === 'artist') list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
       list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)   // (dedupe también quita repetidas)
@@ -2763,7 +2809,7 @@ $('home-stats').addEventListener('click', () => navigate({ name: 'stats' }))
 
 // ── Historial: lo que escuchaste (30 s o más, como en las estadísticas), por día ──
 const HISTORY_CTX = { key: 'history:', title: 'Historial' }
-let historyShown = 300   // escuchas que se pintan; "Ver más" agrega otras tantas
+let historyShown = 60   // escuchas que se pintan al abrir (con 300 de golpe tardaba); al bajar se agregan más
 function historyDayName(ts) {
   const d = new Date(ts), today = new Date()
   const diff = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 864e5)
@@ -2796,9 +2842,20 @@ function buildHistory() {
     </section>`).join('') + (more ? '<button class="chip hist-more" id="hist-more">Ver más</button>' : '')
     : '<p class="st-empty">Todavía no hay nada en tu historial. Cada canción se guarda aquí cuando la oyes 30 segundos.</p>')
   $('history')._days = days
+  const moreBtn = $('hist-more')
+  if (moreBtn) histObs.observe(moreBtn)
+  else historyShown = Math.max(60, historyShown)
 }
+// Al llegar cerca del final se cargan más solas (sin tener que tocar "Ver más")
+function historyMore() {
+  const y = $('history-scroll').scrollTop
+  historyShown += 120
+  buildHistory()
+  $('history-scroll').scrollTop = y
+}
+const histObs = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { histObs.disconnect(); historyMore() } }, { root: $('history-scroll'), rootMargin: '600px' })
 $('history').addEventListener('click', e => {
-  if (e.target.closest('#hist-more')) { historyShown += 300; buildHistory(); return }
+  if (e.target.closest('#hist-more')) { historyMore(); return }
   const row = e.target.closest('[data-day]')
   if (!row) return
   const day = $('history')._days[+row.dataset.day]
