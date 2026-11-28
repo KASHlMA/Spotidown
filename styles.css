@@ -814,3 +814,5 @@ body.is-playing .eq i { animation: eq .8s ease-in-out infinite alternate; }
 /* Buscar → En internet */
 .search-net-msg { color: var(--t2); font-size: 13px; margin: 0 0 8px; }
 .search-net-msg:empty { display: none; }
+.srow-dl { color: var(--t2); display: flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; font-size: 12px; }
+.srow-dl svg { width: 20px; height: 20px; }

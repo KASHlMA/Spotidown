@@ -12,6 +12,7 @@ const $ = id => document.getElementById(id)
 
 // ── Iconos ────────────────────────────────────────────────────────────────────
 const I = {
+  download:  '<path d="M12 3a1 1 0 0 1 1 1v9.59l3.3-3.3 1.4 1.42L12 17.41l-5.7-5.7 1.4-1.42 3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14v2H5z"/>',
   history:   '<path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8H12z"/>',
   play:      '<path d="M7.05 3.606l13.49 7.788a.7.7 0 0 1 0 1.212L7.05 20.394A.7.7 0 0 1 6 19.788V4.212a.7.7 0 0 1 1.05-.606z"/>',
   pause:     '<path d="M5.7 3a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7H5.7zm10 0a.7.7 0 0 0-.7.7v16.6a.7.7 0 0 0 .7.7h2.6a.7.7 0 0 0 .7-.7V3.7a.7.7 0 0 0-.7-.7h-2.6z"/>',
@@ -1447,7 +1448,8 @@ function searchRow(s) {
   const end = document.createElement('div')
   end.className = 'srow-end'
   const liked = likedPaths.has(s.path)
-  end.innerHTML = `<button class="like-btn srow-like${liked ? ' on' : ''}" title="Me gusta">${svg(liked ? I.heartFill : I.heart)}</button>` +
+  end.innerHTML = (s.online && api.netDownload ? `<button class="srow-dl" title="Descargar">${netDownloading.has(s.path) ? netDownloading.get(s.path) + '%' : svg(I.download)}</button>` : '') +
+                  `<button class="like-btn srow-like${liked ? ' on' : ''}" title="Me gusta">${svg(liked ? I.heartFill : I.heart)}</button>` +
                   `<span>${s.duration ? fmtTime(s.duration) : ''}</span>`
   li.append(th, tx, end)
   li._song = s
@@ -1516,6 +1518,7 @@ $('search-net').addEventListener('click', e => {
   const li = e.target.closest('.srow')
   if (!li || e.target.closest('.link')) return
   if (e.target.closest('.srow-like')) { toggleLike(li._song); li.querySelector('.srow-like').classList.toggle('on', likedPaths.has(li._song.path)); return }
+  if (e.target.closest('.srow-dl')) { netDownload(li._song); return }
   playSongAlone(li._song)
 })
 $('search-net').addEventListener('contextmenu', e => {
@@ -2013,6 +2016,45 @@ function netForget(song) {
   songByPath.delete(song.path)
   groupsCache = null
   refreshLibraryViews()
+}
+
+// Descargar una de internet: el archivo queda en tu música (con letra y carátula) y likes, historial
+// y fila pasan a él; si estaba sonando, sigue sonando sin cortarse
+const netDownloading = new Map()   // ruta yt: → porcentaje
+if (api.onNetProgress) api.onNetProgress(({ id, pct }) => {
+  const p = Online.PREFIX + id
+  if (!netDownloading.has(p)) return
+  netDownloading.set(p, pct)
+  const b = document.querySelector(`#search-net li[data-path="${CSS.escape(p)}"] .srow-dl`)
+  if (b) b.textContent = pct + '%'
+})
+async function netDownload(song) {
+  if (!song?.online || netDownloading.has(song.path)) return
+  netDownloading.set(song.path, 0)
+  notify(`Descargando ${song.title}…`)
+  try {
+    const { path } = await api.netDownload(song)
+    for (let i = 0; i < 10 && !songByPath.has(path); i++) { await scanLibrary(); if (!songByPath.has(path)) await new Promise(r => setTimeout(r, 1000)) }
+    const local = songByPath.get(path)
+    if (!local) throw new Error('no apareció en tu música')
+    // sus datos (título, artista, carátula, letra) por si se leyó el archivo antes de guardarlos
+    Object.assign(local, await api.readMeta(path), { metaLoaded: true })
+    groupsCache = null
+    const out = Online.migratePath({ liked: [...likedPaths], listens, playLog, queue: [] }, song.path, path)
+    likedPaths = new Set(out.liked); save('liked', [...likedPaths])
+    listens = out.listens; saveListens()
+    playLog = out.playLog; save('playLog', playLog)
+    if (plays[song.path]) { plays[path] = plays[song.path]; delete plays[song.path]; save('plays', plays) }   // veces escuchada
+    filtered = filtered.map(s => (s === song ? local : s))
+    if (currentSong === song) { currentSong = local; updateNowPlaying(local) }   // sigue sonando el mismo audio
+    netForget(song)
+    notify(`Descargada: ${song.title}`)
+  } catch (e) {
+    notify(`No se pudo descargar ${song.title}: ${e.message || e}`)
+  } finally {
+    netDownloading.delete(song.path)
+    if (view.name === 'search') searchNet(view.q)
+  }
 }
 
 function toggleLike(song) {
@@ -4590,6 +4632,7 @@ function openSongMenu(song, x, y) {
     ['like',  liked ? 'Quitar de Tus me gusta' : 'Agregar a Tus me gusta'],
     ['queue', 'Agregar a la fila'],
     ...(song.online ? [netCat.songs[song.path] ? ['netdel', 'Quitar de tu biblioteca'] : ['netadd', 'Agregar a tu biblioteca']] : []),
+    ...(song.online && api.netDownload ? [['netdl', netDownloading.has(song.path) ? `Descargando… ${netDownloading.get(song.path)}%` : 'Descargar']] : []),
     ['goqueue', 'Ir a la fila'],
     ...(splitArtists(song.artist).length ? [['artist', 'Ir al artista']] : []),
     ['album', 'Ir al álbum'],
@@ -4634,6 +4677,7 @@ ctxMenu.addEventListener('click', e => {
   if (b.dataset.act === 'queue')  addToQueue(s)
   if (b.dataset.act === 'netadd') netKeep(s)
   if (b.dataset.act === 'netdel') netForget(s)
+  if (b.dataset.act === 'netdl')  netDownload(s)
   if (b.dataset.act === 'goqueue') { if (rightMode !== 'queue') setRight('queue') }
   if (b.dataset.act === 'sleep')  openSleepMenu()
   if (b.dataset.act === 'like')   toggleLike(s)
