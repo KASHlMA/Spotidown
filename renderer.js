@@ -4396,30 +4396,36 @@ function makeSlider(trackId, onDrag, onRelease) {
     thumb.style.left = (pct * 100) + '%'
   }
 
-  track.addEventListener('mousedown', e => {
+  // Pointer (dedo o mouse): con sólo eventos de mouse, en el celular la bolita no seguía el dedo
+  track.style.touchAction = 'none'
+  track.addEventListener('pointerdown', e => {
+    if (e.button > 0) return
     dragging = true
     track.classList.add('drag')
+    try { track.setPointerCapture(e.pointerId) } catch {}
     const p = pctFromEvent(e)
     setVisual(p)
     onDrag(p)
     e.preventDefault()
   })
-
-  window.addEventListener('mousemove', e => {
+  track.addEventListener('pointermove', e => {
     if (!dragging) return
     const p = pctFromEvent(e)
     setVisual(p)
     onDrag(p)
   })
-
-  window.addEventListener('mouseup', e => {
+  const end = e => {
     if (!dragging) return
     dragging = false
     track.classList.remove('drag')
     const p = pctFromEvent(e)
     setVisual(p)
     onRelease ? onRelease(p) : onDrag(p)
-  })
+  }
+  track.addEventListener('pointerup', end)
+  track.addEventListener('pointercancel', end)
+  // que arrastrar la barra no active los gestos de deslizar del reproductor (cambiar canción, cerrar)
+  for (const ev of ['touchstart', 'touchmove']) track.addEventListener(ev, e => e.stopPropagation(), { passive: true })
 
   return { set: setVisual }
 }
@@ -4432,13 +4438,19 @@ const seekSlider = makeSlider(
     $('t-cur').textContent = fmtTime(pct * getDur())
   },
   pct => {
-    seeking = false
-    if (!currentSong) return
+    if (!currentSong) { seeking = false; return }
     mixer.cancel()
     audio.currentTime = pct * getDur()
     syncLyrics(heardTime())
+    // la bolita se queda donde la soltaste hasta que la canción termine de brincar ahí (antes
+    // regresaba un momento a la posición vieja y se veía trabada)
+    const my = ++seekHold
+    const done = () => { if (my === seekHold) seeking = false }
+    audio.addEventListener('seeked', done, { once: true })
+    setTimeout(done, 2500)
   }
 )
+let seekHold = 0
 
 // Volumen
 const volSlider = makeSlider('vol-track', pct => {
