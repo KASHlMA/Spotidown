@@ -58,3 +58,9 @@ test('pickLyrics prefiere la sincronizada de duración más cercana', () => {
   assert.equal(Online.pickLyrics([{ duration: 180, syncedLyrics: null, plainLyrics: 'simple' }], 180), 'simple')
   assert.equal(Online.pickLyrics([], 180), null)
 })
+
+test('la letra de internet sin créditos de compositores ni marcas como [Intro]', () => {
+  const lrc = '[00:00.10] 作曲 : Benito A. Martínez Ocasio/Roberto Rosado\n[00:00.50] 作词 : Benito\n[00:01.00] [Intro]\n[00:12.30] Ey, ¿qué pasó?\n[00:15.00] Composer: Tainy\n[00:16.00] Me fui pa la calle'
+  const out = Online.pickLyrics([{ duration: 180, syncedLyrics: lrc }], 180)
+  assert.equal(out, '[00:12.30] Ey, ¿qué pasó?\n[00:16.00] Me fui pa la calle')
+})

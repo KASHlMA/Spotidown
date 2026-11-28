@@ -45,17 +45,30 @@
     }
   }
 
+  // Fuera las líneas que no son letra: créditos (作曲 / 作词 / 编曲 / Composer / Lyricist / Producer /
+  // Written by…) y marcas de sección como [Intro], [Coro]
+  const CREDIT = /^\s*(作曲|作词|作詞|编曲|編曲|制作人|製作人|混音|母带|composer|composed by|lyricist|lyrics by|written by|producer|produced by|arranger|letra|música|musica)\s*[:：]/i
+  const SECTION = /^\s*\[[^\]]*\]\s*$/
+  function cleanLyrics(text) {
+    if (!text) return text
+    const keep = text.split('\n').filter(line => {
+      const body = line.replace(/^\s*\[\d+:\d+(?:[.:]\d+)?\]\s*/, '')
+      return !CREDIT.test(body) && !SECTION.test(body)
+    })
+    return keep.join('\n').trim() || null
+  }
+
   // De los resultados de lrclib: la sincronizada de duración más cercana (±10 s); si no hay, la simple
   function pickLyrics(results, duration) {
     const near = (results || []).filter(r => Math.abs((r.duration || 0) - duration) <= 10)
       .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration))
     const synced = near.find(r => r.syncedLyrics)
-    if (synced) return synced.syncedLyrics
+    if (synced) return cleanLyrics(synced.syncedLyrics)
     const plain = near.find(r => r.plainLyrics)
-    return plain ? plain.plainLyrics : null
+    return plain ? cleanLyrics(plain.plainLyrics) : null
   }
 
-  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics }
+  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.Online = api
 })(typeof self !== 'undefined' ? self : this)
