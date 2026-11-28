@@ -31,3 +31,17 @@ test('cambio de tempo entre inicio y final → no confiable', () => {
   const pcm = concat(clickTrack({ bpm: 92, seconds: 45, sr: SR }), clickTrack({ bpm: 116, seconds: 45, sr: SR }))
   assert.equal(analyzeRhythm(pcm, SR).reliable, false)
 })
+
+const { detectKey } = require('../mix-analysis')
+const { chord } = require('./synth')
+const prog = chords => concat(...chords.map(notes => chord({ notes, seconds: 4, sr: SR })))
+
+test('Do mayor → 8B', () => {
+  assert.equal(detectKey(prog([['C', 'E', 'G'], ['F', 'A', 'C'], ['G', 'B', 'D'], ['C', 'E', 'G']]), SR).camelot, '8B')
+})
+test('La menor → 8A', () => {
+  assert.equal(detectKey(prog([['A', 'C', 'E'], ['D', 'F', 'A'], ['E', 'G#', 'B'], ['A', 'C', 'E']]), SR).camelot, '8A')
+})
+test('Sol mayor → 9B', () => {
+  assert.equal(detectKey(prog([['G', 'B', 'D'], ['C', 'E', 'G'], ['D', 'F#', 'A'], ['G', 'B', 'D']]), SR).camelot, '9B')
+})

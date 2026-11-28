@@ -126,7 +126,64 @@
     }
   }
 
-  const api = { SR, analyzeRhythm, fold }
+  // ── Tono (para que no choquen, p. ej., la tuba de una con los acordes de la otra) ──
+  // Cromagrama (FFT 4096, 80–2000 Hz → 12 notas) contra los perfiles de Krumhansl-Kessler en las 24
+  // tonalidades; la mejor se da en notación Camelot (8B = Do mayor, 8A = La menor…)
+  const MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+  const MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+  function fft(re, im) {
+    const n = re.length
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1
+      for (; j & bit; bit >>= 1) j ^= bit
+      j ^= bit
+      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]] }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang)
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0
+        for (let k = 0; k < len / 2; k++) {
+          const a = i + k, b = a + len / 2
+          const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t
+        }
+      }
+    }
+  }
+  const corr = (x, y) => {
+    const mx = x.reduce((a, b) => a + b) / 12, my = y.reduce((a, b) => a + b) / 12
+    let s = 0, sx = 0, sy = 0
+    for (let i = 0; i < 12; i++) { s += (x[i] - mx) * (y[i] - my); sx += (x[i] - mx) ** 2; sy += (y[i] - my) ** 2 }
+    return s / Math.sqrt(sx * sy || 1)
+  }
+  // número Camelot de una tonalidad mayor por su nota (C=0): C=8, G=9, F=7…
+  const camelotNum = pc => ((pc * 7) % 12 + 7) % 12 + 1
+  function detectKey(pcm, sr = SR) {
+    const N = 4096, HOPK = 2048, bin = sr / N
+    const chroma = new Float64Array(12), win = new Float32Array(N)
+    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)
+    const pcOf = new Int8Array(N / 2).fill(-1)
+    for (let k = 1; k < N / 2; k++) { const f = k * bin; if (f >= 80 && f <= 2000) pcOf[k] = ((Math.round(12 * Math.log2(f / 440)) + 69) % 12 + 12) % 12 }
+    const re = new Float64Array(N), im = new Float64Array(N)
+    for (let s0 = 0; s0 + N <= pcm.length; s0 += HOPK) {
+      for (let i = 0; i < N; i++) { re[i] = pcm[s0 + i] * win[i]; im[i] = 0 }
+      fft(re, im)
+      for (let k = 1; k < N / 2; k++) if (pcOf[k] >= 0) chroma[pcOf[k]] += Math.sqrt(re[k] * re[k] + im[k] * im[k])
+    }
+    const c = Array.from(chroma), res = []
+    for (let t = 0; t < 12; t++) {
+      const rot = i => c[(i + t) % 12]
+      const x = Array.from({ length: 12 }, (_, i) => rot(i))
+      res.push({ r: corr(x, MAJOR), camelot: camelotNum(t) + 'B' })
+      res.push({ r: corr(x, MINOR), camelot: camelotNum((t + 3) % 12) + 'A' })   // relativa mayor: +3 semitonos
+    }
+    res.sort((p, q) => q.r - p.r)
+    return { camelot: res[0].camelot, confidence: res[0].r - res[1].r }
+  }
+
+  const api = { SR, analyzeRhythm, fold, detectKey }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.MixAnalysis = api
 })(typeof self !== 'undefined' ? self : this)
