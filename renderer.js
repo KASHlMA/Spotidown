@@ -3350,7 +3350,7 @@ function prepareAlt() {
     if (!block) return
     const line = await djLine('switch', block, { noTime: true })
     const r = await api.djSay(line, 'gemini')
-    if (r.ok && dj.on) dj.alt = { block, line, file: r.ok }
+    if (r.ok && dj.on) dj.alt = { block, line, file: r.ok, at: Date.now() }
   })().finally(() => { dj.altPrep = null })
 }
 
@@ -3388,7 +3388,7 @@ function djPrepare(ahead = 0) {
     wip.line = line
     const file = await djVoice(line)
     if (!dj.on || dj.prepWip !== wip) return   // ya se usó en vivo
-    dj.next = { block, line, file }
+    dj.next = { block, line, file, at: Date.now() }
   })().catch(() => {})   // si algo falla, se arma en vivo al acabar el bloque
   const p = dj.prep
   p.finally(() => { if (dj.prep === p) dj.prep = null; if (dj.prepWip === wip) dj.prepWip = null })
@@ -3416,10 +3416,19 @@ function blockLeftMs() {
 }
 
 const staleNext = (at = Date.now()) => !!dj.next?.block.hora && dj.next.block.hora !== clockText(at)
+// Frases preparadas hace mucho (dejaste la música en pausa de un día para otro): hablan de otro
+// momento ("madrugada fría" a media tarde), así que se tiran y se arman de nuevo
+const DJ_PREP_MAX = 20 * 60 * 1000
+const oldPrep = p => !!p && Date.now() - Math.max(p.at || 0, p.block?.speakAt || 0) > DJ_PREP_MAX
+function dropOldPrep() {
+  if (oldPrep(dj.next)) dj.next = null
+  if (oldPrep(dj.alt)) dj.alt = null
+}
 
 function djNextBlock() {
   return djChange(async () => {
     if (playContext === DJ_CTX && upcoming(1).length) return
+    dropOldPrep()
     if (!dj.next && dj.prep) {
       dj.thinking = true   // te avisa que está preparando lo que sigue
       renderDjPanel()
@@ -3453,9 +3462,12 @@ function djNextBlock() {
   })
 }
 
-function djSwitch() {
+// from: de dónde vino (se anota en el registro del chat para saber si fue un toque sin querer)
+function djSwitch(from = 'botón de la app') {
   dj.switches = (dj.switches || 0) + 1
+  api.djChatLog('Evento', 'Cambiar vibra: ' + from)
   return djChange(async () => {
+    dropOldPrep()
     const alt = dj.alt
     dj.alt = null
     if (alt && alt.block.vibe.key !== dj.vibe?.key) { await djPlay(alt.block, { line: alt.line, file: alt.file }); return }
@@ -3779,7 +3791,7 @@ function drawOrb(now) {
 function startOrb() { if (!orb.raf && orbVisible()) orb.raf = requestAnimationFrame(drawOrb) }
 
 $('dj-start').addEventListener('click', () => dj.on ? djStop() : djStart())
-$('dj-switch').addEventListener('click', djSwitch)
+$('dj-switch').addEventListener('click', () => djSwitch())
 $('btn-dj').addEventListener('click', () => setRight('dj'))
 $('dj-ask').addEventListener('submit', e => {
   e.preventDefault()
@@ -4051,6 +4063,7 @@ audio.addEventListener('timeupdate', () => {
   if (!dj.on || playContext !== DJ_CTX || upcoming(1).length || repeatMode === 2) return
   const left = audio.duration - audio.currentTime
   if (left > 0 && left <= 15) {
+    dropOldPrep()
     if (staleNext(Date.now() + left * 1000)) dj.next = null   // se rehace con la hora buena
     djPrepare(left * 1000)
   }
@@ -4256,7 +4269,7 @@ window.sd = {
   moveUpcoming: (a, b) => moveUpcoming(a, b), setSleepTimer: m => setSleepTimer(m),
   openSleepMenu: () => openSleepMenu(), toggleShuffle: () => toggleShuffle(),
   get dj() { return { on: dj.on, ai: dj.ai, speaking: dj.speaking, thinking: dj.thinking, vibe: dj.vibe?.name || '' } },
-  djStart: () => djStart(), djStop: () => djStop(), djSwitch: () => djSwitch(), djAsk: t => djAsk(t),
+  djStart: () => djStart(), djStop: () => djStop(), djSwitch: from => djSwitch(from), djAsk: t => djAsk(t),
   startOrb: () => startOrb(),
 }
 
