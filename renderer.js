@@ -3656,18 +3656,51 @@ let djTurn = 0
 let voiceSeq = 0
 api.onDjChunk((id, b64) => voiceStreams.get(id)?.(b64))
 
+// Segundos de audio que se juntan antes de que Nat empiece a hablar: 0.8 normal, más si en las
+// últimas frases hubo cortes (internet lento)
+function voiceCushion() {
+  let log = []
+  try { log = JSON.parse(localStorage.getItem('dj-voice-log') || '[]').slice(-6) } catch {}
+  const bad = log.filter(e => e.cuts > 0).length
+  return bad >= 3 ? 1.8 : bad >= 1 ? 1.2 : 0.8
+}
 function streamVoice(id, { onFirst, onNearEnd, after }) {
   let next = 0, playing = 0, ended = false, near = false, resolveDone, cancelled = false
   let cuts = 0, maxGap = 0, t0 = 0   // cortes: un pedazo llegó cuando ya se había acabado lo anterior
   let gateOpen = !after
   const sources = [], pending = []
+  // Colchón: se junta algo de audio antes de empezar (y otra vez si se acaba a media frase), para que
+  // la voz no se corte cuando los pedazos llegan disparejos (datos, VPN). Si en las últimas frases
+  // hubo cortes, se junta más
+  const need0 = voiceCushion()
+  let hold = [], holdSecs = 0, holdTimer = null, need = need0
   const done = new Promise(r => { resolveDone = r })
   const check = () => {
     if (!gateOpen) return
+    if (ended && hold.length) flush()
     if (ended && !near && next - audioCtx.currentTime <= 1.5) { near = true; onNearEnd?.() }
     if (ended && playing === 0) resolveDone()
   }
   const timer = setInterval(check, 100)
+  const play = (buf, at) => {
+    const src = audioCtx.createBufferSource()
+    src.buffer = buf
+    src.connect(voiceOut)
+    src.start(at)
+    next = at + buf.duration
+    playing++
+    sources.push(src)
+    src.onended = () => { playing--; check() }
+  }
+  // lo juntado suena seguido
+  const flush = () => {
+    clearTimeout(holdTimer); holdTimer = null
+    if (!hold.length || cancelled) return
+    if (!next) { if (audioCtx.state === 'suspended') audioCtx.resume(); t0 = Date.now(); onFirst?.() }
+    let at = Math.max(next, audioCtx.currentTime + 0.05)
+    for (const b of hold.splice(0)) { play(b, at); at = next }
+    holdSecs = 0
+  }
   const schedule = b64 => {
     const bin = atob(b64), n = bin.length >> 1
     if (!n) return
@@ -3677,21 +3710,18 @@ function streamVoice(id, { onFirst, onNearEnd, after }) {
       if (v >= 32768) v -= 65536
       ch[i] = v / 32768
     }
-    if (!next) { if (audioCtx.state === 'suspended') audioCtx.resume(); onFirst?.() }
-    const src = audioCtx.createBufferSource()
-    src.buffer = buf
-    src.connect(voiceOut)
-    // Colchón al inicio por si algún pedazo llega tarde (internet lento); si aun así llegó tarde
-    // (ya se había acabado lo de antes: se oye un corte), se junta un poquito antes de seguir
-    const now = audioCtx.currentTime, late = next && now > next
-    if (late) { cuts++; maxGap = Math.max(maxGap, now - next) }
-    if (!next) t0 = Date.now()
-    const t = Math.max(next, now + (!next ? 0.45 : late ? 0.25 : 0.02))
-    src.start(t)
-    next = t + buf.duration
-    playing++
-    sources.push(src)
-    src.onended = () => { playing--; check() }
+    const now = audioCtx.currentTime
+    // sonando y con audio por delante: sigue de corrido
+    if (next && now < next - 0.03 && !hold.length) { play(buf, next); return }
+    // se acabó lo de antes antes de que llegara esto: un corte; se junta otro poco antes de seguir
+    if (next && !hold.length && now >= next - 0.03) {
+      cuts++; maxGap = Math.max(maxGap, now - next)
+      need = Math.min(2.5, need0 + 0.5 * cuts)
+    }
+    hold.push(buf); holdSecs += buf.duration
+    if (holdSecs >= need) flush()
+    // tampoco esperar de más: si en 1.5 s no se juntó, suena lo que haya
+    else if (!holdTimer) holdTimer = setTimeout(flush, 1500)
   }
   // after: lo que está sonando antes (el saludo grabado); mientras, los pedazos se guardan
   if (after) after.then(() => { if (cancelled) return; gateOpen = true; for (const b of pending.splice(0)) schedule(b); check() })
@@ -3699,11 +3729,11 @@ function streamVoice(id, { onFirst, onNearEnd, after }) {
   // y se oían dos frases a la vez, brincando de una a otra)
   const feed = b64 => { if (cancelled) return; dj.voiceWaiting = true; gateOpen ? schedule(b64) : pending.push(b64) }
   if (id != null) voiceStreams.set(id, feed)
-  const stop = () => { clearInterval(timer); if (id != null) voiceStreams.delete(id) }
+  const stop = () => { clearInterval(timer); clearTimeout(holdTimer); if (id != null) voiceStreams.delete(id) }
   return {
     feed,
-    started: () => next > 0 || pending.length > 0,
-    end: () => { ended = true; check(); return done.finally(() => { stop(); if (next) api.djVoiceLog?.({ cuts, maxGap: Math.round(maxGap * 1000), secs: Math.round((Date.now() - t0) / 100) / 10 }) }) },
+    started: () => next > 0 || pending.length > 0 || hold.length > 0,
+    end: () => { ended = true; flush(); check(); return done.finally(() => { stop(); if (next) api.djVoiceLog?.({ cuts, maxGap: Math.round(maxGap * 1000), secs: Math.round((Date.now() - t0) / 100) / 10 }) }) },
     ids: [],
     cancel() { cancelled = true; pending.length = 0; for (const s of sources) try { s.stop() } catch {} ; for (const id of this.ids) api.djCancel?.(id); stop(); resolveDone() },
   }
@@ -3718,7 +3748,18 @@ async function speakLive(text, onNearEnd, after, turn = djTurn) {
   const nearEnd = () => { if (!near) { near = true; onNearEnd?.() } }
   let my = 0
   const player = streamVoice(null, {
-    onFirst: () => { my = ++voiceSeq; dj.thinking = false; dj.speaking = true; duck(true); djSay(text) },
+    onFirst: () => {
+      my = ++voiceSeq; dj.thinking = false; dj.speaking = true; duck(true); djSay(text)
+      // cuánto tardó en contestar lo que le pediste: pensar, buscar, voz (para revisar si se atora)
+      if (dj.askT) {
+        const a = dj.askT; dj.askT = null
+        try {
+          const log = JSON.parse(localStorage.getItem('dj-ask-log') || '[]')
+          log.push({ at: a.t0, think: a.think, search: a.search, ready: a.ready, voice: Date.now() - a.t0, net: navigator.connection?.effectiveType })
+          localStorage.setItem('dj-ask-log', JSON.stringify(log.slice(-50)))
+        } catch {}
+      }
+    },
     onNearEnd: nearEnd,
     after,
   })
@@ -4437,6 +4478,7 @@ async function djAsk(text) {
   dj.quietUntil = Date.now() + 60000
   dj.log.push({ who: 'yo', text })
   api.djChatLog('Tú', text)
+  const tAsk = { t0: Date.now() }   // cuánto tarda cada paso (dj-ask-log)
   dj.thinking = true
   renderDjPanel()
   // Mientras arma la respuesta dice algo corto ya grabado ("¡Sale! Ahorita te lo busco")
@@ -4461,17 +4503,23 @@ async function djAsk(text) {
   if (!plan) plan = keywordPlan(text)
   // Canciones pedidas por nombre: van primero, tal cual (las que no tienes, de internet)
   const wanted = [...new Set((plan.songs || []).map(x => findSong(x.title, x.artist)).filter(Boolean))]
-  if (api.netSearch) await withTimeout((async () => {
-    for (const x of (plan.songs || []).filter(x => !findSong(x.title, x.artist)).slice(0, 3)) {
-      const hit = (await api.netSearch(`${x.artist || ''} ${x.title}`.trim()))[0]
-      if (hit && !wanted.some(w => songKey(w) === songKey(hit))) wanted.push(hit)
-    }
-    for (const a of (plan.artists || []).slice(0, 2)) {
-      if (allSongs.some(s => splitArtists(s.artist).some(x => fold(x) === fold(a)))) continue
-      const hits = (await api.netSearch(a)).filter(h => splitArtists(h.artist).some(x => fold(x) === fold(a)))
+  tAsk.think = Date.now() - tAsk.t0
+  // (todas las búsquedas a la vez: antes iban una por una y con VPN tardaba hasta 8 s)
+  if (api.netSearch) {
+    const songQs = (plan.songs || []).filter(x => !findSong(x.title, x.artist)).slice(0, 3)
+    const artQs = (plan.artists || []).slice(0, 2).filter(a => !allSongs.some(s => splitArtists(s.artist).some(x => fold(x) === fold(a))))
+    const safe = p => withTimeout(p, 6000).catch(() => [])
+    const [songHits, artHits] = await Promise.all([
+      Promise.all(songQs.map(x => safe(api.netSearch(`${x.artist || ''} ${x.title}`.trim())))),
+      Promise.all(artQs.map(a => safe(api.netSearch(a)))),
+    ])
+    for (const res of songHits) { const hit = res[0]; if (hit && !wanted.some(w => songKey(w) === songKey(hit))) wanted.push(hit) }
+    artQs.forEach((a, i) => {
+      const hits = artHits[i].filter(h => splitArtists(h.artist).some(x => fold(x) === fold(a)))
       for (const h of hits.slice(0, 5)) if (!wanted.some(w => songKey(w) === songKey(h))) wanted.push(h)
-    }
-  })(), 8000).catch(() => {})
+    })
+  }
+  tAsk.search = Date.now() - tAsk.t0
   let pool = await poolFromPlan(plan)
   // Después de las pedidas, rolas que suenan parecido (si no pidió también un estilo)
   if (wanted.length && pool.length < 5) pool = await similarSongs(wanted[0])
@@ -4499,6 +4547,8 @@ async function djAsk(text) {
   const title = cleanTitle(first.title)
   if (!fold(line).includes(fold(title))) line += ` Arrancamos con ${title}${artist ? ` de ${artist}` : ''}.`
   if (rightMode !== 'dj') setRight('dj')
+  tAsk.ready = Date.now() - tAsk.t0
+  dj.askT = tAsk
   await djPlay(block, { line }, after)
 }
 
