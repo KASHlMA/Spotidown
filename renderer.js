@@ -1516,6 +1516,7 @@ function buildSearch() {
 
   $('search-empty').textContent = none ? `No se encontraron resultados para "${q}".` : ''
   $('search-scroll').scrollTop = 0
+  if (MOBILE_UI) mSearchStart(q, m)
   searchNet(q)
 }
 
@@ -1533,7 +1534,10 @@ function searchNet(q) {
   // "No se encontraron resultados" sólo revisa tu música: mientras busca en internet, no se muestra
   const localEmpty = $('search-empty').textContent
   if (!searchLocalCount) $('search-empty').textContent = ''
-  if (!api.netOnline()) { ul.innerHTML = ''; msg.textContent = 'Sin conexión: sólo se busca en tu música.'; return }
+  if (!api.netOnline()) {
+    if (MOBILE_UI && msr) { msr.netErr = 'Sin conexión: sólo se busca en tu música.'; mSearchRender(); return }
+    ul.innerHTML = ''; msg.textContent = 'Sin conexión: sólo se busca en tu música.'; return
+  }
   msg.textContent = 'Buscando en internet…'
   netTimer = setTimeout(async () => {
     try {
@@ -1543,6 +1547,11 @@ function searchNet(q) {
       // primero lo que de verdad buscaste (si con eso no queda nada, p. ej. por un error al escribir,
       // lo que dio YouTube tal cual)
       const ranked = Online.rankResults(res, q.trim())
+      if (MOBILE_UI) {   // celular: la lista única como Spotify (mSearchRender)
+        if (msr && msr.q === q.trim()) { msr.netSongs = Online.dedupe(ranked.length ? ranked : res, allSongs, songKey).slice(0, 30).map(s => songByPath.get(s.path) || s); mSearchRender() }
+        searchNetAlbums(q.trim(), my)
+        return
+      }
       const list = Online.dedupe(ranked.length ? ranked : res, allSongs, songKey).slice(0, 10).map(s => songByPath.get(s.path) || s)
       ul.innerHTML = ''
       list.forEach(s => ul.appendChild(searchRow(s)))
@@ -1555,6 +1564,7 @@ function searchNet(q) {
       searchNetAlbums(q.trim(), my)
       if (!list.length && !searchLocalCount) $('search-empty').textContent = localEmpty
     } catch (e) {
+      if (my === netSeq && MOBILE_UI && msr) { msr.netErr = 'No se pudo buscar en internet. Intenta otra vez.'; mSearchRender(); return }
       if (my === netSeq) { ul.innerHTML = ''; msg.textContent = 'No se pudo buscar en internet. Intenta otra vez.'; if (!searchLocalCount) $('search-empty').textContent = localEmpty }
     }
   }, 400)
@@ -1565,6 +1575,7 @@ async function searchNetAlbums(q, my) {
   try {
     const res = await api.netAlbums(q)
     if (my !== netSeq) return
+    if (MOBILE_UI) { if (msr && msr.q === q) { msr.netAlbums = Online.rankResults(res, q).slice(0, 12); mSearchRender() } return }
     const row = $('search-albums')
     row.querySelectorAll('.card.net').forEach(c => c.remove())
     const mine = new Set([...row.querySelectorAll('.card-title')].map(t => fold(t.textContent)))
@@ -1572,6 +1583,111 @@ async function searchNetAlbums(q, my) {
     for (const a of ranked) { const c = makeNetAlbumCard(a); c.classList.add('net'); row.appendChild(c) }
     if (ranked.length) { row.closest('.shelf').hidden = false; $('search-top').hidden = false }
   } catch {}
+}
+
+// ── Buscar en el celular, como Spotify: chips (Todo, Canciones, Álbumes, Artistas) y una sola lista:
+// el artista primero (si buscaste uno), sus álbumes y las canciones (tuyas y de internet) ──
+const MOBILE_UI = document.documentElement.classList.contains('mobile')
+const DOTS = '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>'
+let msr = null   // { q, m, netSongs, netAlbums, netErr, chip, items }
+function mSearchStart(q, m) {
+  if (!q || !q.trim()) { $('m-search')?.remove(); msr = null; return }
+  msr = { q, m, netSongs: null, netAlbums: null, netErr: '', chip: msr?.q === q ? msr.chip : 'all' }
+  mSearchRender()
+}
+function mSearchBox() {
+  let box = $('m-search')
+  if (!box) {
+    box = document.createElement('div')
+    box.id = 'm-search'
+    box.innerHTML = '<div class="m-chips" id="m-search-chips"></div><ul class="m-sr-list" id="m-search-list"></ul><p class="m-sr-msg" id="m-search-msg"></p>'
+    $('search-scroll').prepend(box)
+    box.addEventListener('click', mSearchClick)
+  }
+  return box
+}
+// ¿Buscaste un artista? el tuyo que se llame así, o el que más sale en lo de internet
+function mSearchArtist() {
+  const fq = fold(msr.q)
+  const local = msr.m.artists.find(a => fold(a.name) === fq) || msr.m.artists.find(a => fq.length >= 3 && fold(a.name).startsWith(fq))
+  if (local) return { name: local.name, key: local.key }
+  const count = new Map()
+  for (const s of msr.netSongs || []) for (const a of splitArtists(s.artist)) if (fold(a).includes(fq) || fq.includes(fold(a))) count.set(a, (count.get(a) || 0) + 1)
+  const best = [...count.entries()].sort((a, b) => b[1] - a[1])[0]
+  return best && best[1] >= 2 ? { name: best[0], key: best[0].toLowerCase() } : null
+}
+function mSearchItems() {
+  const artist = mSearchArtist()
+  const albums = [...msr.m.albums.slice(0, 8).map(a => ({ t: 'album', a })), ...(msr.netAlbums || []).map(a => ({ t: 'netalbum', a }))]
+  const songs = [...msr.m.songs.slice(0, 40), ...(msr.netSongs || [])].map(s => ({ t: 'song', s }))
+  if (msr.chip === 'songs') return songs
+  if (msr.chip === 'albums') return albums
+  if (msr.chip === 'artists') {
+    const seen = new Set(), out = []
+    const add = (name, key) => { const k = fold(name); if (k && !seen.has(k)) { seen.add(k); out.push({ t: 'artist', name, key }) } }
+    if (artist) add(artist.name, artist.key)
+    msr.m.artists.forEach(a => add(a.name, a.key))
+    for (const s of msr.netSongs || []) for (const a of splitArtists(s.artist)) add(a, a.toLowerCase())
+    return out
+  }
+  return artist ? [{ t: 'artist', name: artist.name, key: artist.key }, ...albums.slice(0, 4), ...songs, ...albums.slice(4)]
+                : [...songs, ...albums]
+}
+function mThumb(src, round) {
+  return `<div class="m-sr-img${round ? ' round' : ''}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : svg(round ? I.person : I.note)}</div>`
+}
+// Fila de canción (búsqueda y página de artista): ✓ rojo si la tienes, ⬇ si es de internet, y ⋮
+function mSongRow(s, i, num) {
+  const right = s.online
+    ? (netDownloading.has(s.path) ? `<span class="dl-badge prog" style="--p:${netDownloading.get(s.path)}"></span>` : `<button class="m-sr-dl" title="Descargar">${svg(I.download)}</button>`)
+    : `<span class="dl-badge">${svg(I.check, 12)}</span>`
+  return `<li class="m-sr${s === currentSong ? ' playing' : ''}" data-i="${i}">${num != null ? `<span class="m-sr-num">${num}</span>` : ''}${mThumb(s.cover)}` +
+    `<div class="m-sr-txt"><b>${esc(s.title)}</b><span>${num != null ? esc(s.album || s.artist || '') : 'Canción • ' + esc(s.artist || '')}</span></div>${right}` +
+    `<button class="m-sr-more" title="Más">${svg(DOTS)}</button></li>`
+}
+function mSearchRow(it, i) {
+  if (it.t === 'artist') return `<li class="m-sr" data-i="${i}">${mThumb(null, true)}<div class="m-sr-txt"><b>${esc(it.name)}</b><span>Artista</span></div><span class="m-sr-go">›</span></li>`
+  if (it.t === 'album') return `<li class="m-sr" data-i="${i}">${mThumb(it.a.songs.find(x => x.cover)?.cover)}<div class="m-sr-txt"><b>${esc(it.a.name)}</b><span>Álbum • ${esc(it.a.artist || 'Varios artistas')}</span></div><span class="dl-badge">${svg(I.check, 12)}</span></li>`
+  if (it.t === 'netalbum') return `<li class="m-sr" data-i="${i}">${mThumb(it.a.thumb)}<div class="m-sr-txt"><b>${esc(it.a.title)}</b><span>Álbum • ${esc(it.a.artist || '')}</span></div></li>`
+  return mSongRow(it.s, i)
+}
+// foto del artista (Deezer) en las filas redondas
+function mFillArtistPics(list, items) {
+  items.forEach((it, i) => {
+    if (it.t !== 'artist' || i > 40 || !api.artistInfo) return
+    api.artistInfo(it.name).then(info => {
+      const el = list.querySelector(`li[data-i="${i}"] .m-sr-img`)
+      if (info?.picture && el) el.innerHTML = `<img src="${esc(info.picture)}" alt="">`
+    }).catch(() => {})
+  })
+}
+function mSearchRender() {
+  if (!msr) return
+  mSearchBox()
+  const CH = [['all', 'Todo'], ['songs', 'Canciones'], ['albums', 'Álbumes'], ['artists', 'Artistas']]
+  $('m-search-chips').innerHTML = CH.map(([k, l]) => `<button class="chip${k === msr.chip ? ' active' : ''}" data-chip="${k}">${l}</button>`).join('')
+  const items = mSearchItems()
+  msr.items = items
+  const list = $('m-search-list')
+  list.innerHTML = items.map(mSearchRow).join('')
+  const waiting = api.netSearch && msr.netSongs == null && !msr.netErr
+  $('m-search-msg').textContent = waiting ? 'Buscando en internet…' : msr.netErr || (items.length ? '' : `No se encontraron resultados para "${msr.q}".`)
+  mFillArtistPics(list, items)
+}
+function mSearchClick(e) {
+  const chip = e.target.closest('[data-chip]')
+  if (chip) { msr.chip = chip.dataset.chip; mSearchRender(); return }
+  const li = e.target.closest('.m-sr')
+  if (!li) return
+  const it = msr.items[+li.dataset.i]
+  if (!it) return
+  if (it.t === 'artist') return navigate({ name: 'artist', key: it.key })
+  if (it.t === 'album') return navigate({ name: 'album', key: it.a.key })
+  if (it.t === 'netalbum') return navigate({ name: 'netalbum', key: it.a.url, title: it.a.title, artist: it.a.artist, cover: it.a.thumb })
+  if (e.target.closest('.m-sr-dl')) { netDownload(it.s); setTimeout(mSearchRender, 300); return }
+  if (e.target.closest('.m-sr-more')) { const r = e.target.closest('.m-sr-more').getBoundingClientRect(); openSongMenu(it.s, r.left, r.bottom); return }
+  playSongAlone(it.s)
+  setTimeout(mSearchRender, 300)
 }
 
 $('search-net').addEventListener('click', e => {
@@ -1654,6 +1770,10 @@ function collectionFor(v) {
     case 'mix': {
       const m = dailyMixes().find(x => x.key === v.key)
       return m && { type: 'Playlist', title: m.name, sub: m.artist, songs: m.songs, mosaic: `mix:${m.key}`, color: m.color }
+    }
+    case 'artistall': {
+      const c = collectionFor({ ...v, name: 'artist' })
+      return c && { ...c, type: 'Todas las canciones de' }
     }
     case 'netalbum':
       return { type: 'Álbum', title: v.title, sub: v.artist, songs: [], icon: I.disc, empty: 'Cargando el álbum…' }
@@ -1787,28 +1907,33 @@ $('col-search').addEventListener('input', e => {
 // (sólo en el celular). Se buscan una vez por artista o búsqueda y se agregan abajo
 const netExtra = new Map()   // viewKey → Song[] | 'cargando'
 function withNetExtra(v, c) {
-  if (!api.netSearch || !c || (v.name !== 'artist' && v.name !== 'searchall' && v.name !== 'netalbum')) return c
-  const k = viewKey(v), have = netExtra.get(k)
-  if (Array.isArray(have)) return { ...c, songs: [...c.songs, ...have], empty: have.length ? c.empty : 'No encontré canciones en internet.' }
+  if (!api.netSearch || !c || !['artist', 'artistall', 'searchall', 'netalbum'].includes(v.name)) return c
+  const isArtist = v.name === 'artist' || v.name === 'artistall'
+  const k = isArtist ? 'artist:' + v.key : viewKey(v), have = netExtra.get(k)
+  if (Array.isArray(have)) {
+    if (MOBILE_UI && v.name === 'artist') return c   // (van en "Populares")
+    return { ...c, songs: [...c.songs, ...have], empty: have.length ? c.empty : 'No encontré canciones en internet.' }
+  }
   if (!have) {
     netExtra.set(k, 'cargando')
-    const q = v.name === 'artist' ? c.title : v.q
-    const get = v.name === 'netalbum' ? api.netAlbum(v.key, v.title) : api.netSearch(q, v.name === 'artist' ? 5 : 3)
+    const q = isArtist ? c.title : v.q
+    const get = v.name === 'netalbum' ? api.netAlbum(v.key, v.title) : api.netSearch(q, isArtist ? 5 : 3)
     get.then(res => {
       // un álbum va completo y en su orden (las que ya tienes, con la tuya)
       if (v.name === 'netalbum') {
         const mine = new Map(allSongs.filter(s => !s.online).map(s => [songKey(s), s]))
         const list = res.map(s => mine.get(songKey(s)) || songByPath.get(s.path) || s)
         netExtra.set(k, list)
-        if (viewKey(view) === k) openCollection(true)
+        if (viewKey(view) === viewKey(v)) openCollection(true)
         return
       }
       let list = Online.rankResults(res, q)
-      if (v.name === 'artist') list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
+      if (isArtist) list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
+      if (isArtist) netPopular.set(v.key, list.slice(0, 20))   // "Populares": en el orden de YouTube, también las que ya tienes
       list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)   // (dedupe también quita repetidas)
       netExtra.set(k, list)
-      if (viewKey(view) === k) openCollection(true)
-    }).catch(() => { netExtra.delete(k); if (viewKey(view) === k) $('col-empty').textContent = 'No se pudo buscar en internet.' })
+      if (viewKey(view) === viewKey(v)) openCollection(true)
+    }).catch(() => { netExtra.delete(k); if (viewKey(view) === viewKey(v)) $('col-empty').textContent = 'No se pudo buscar en internet.' })
   }
   return c
 }
@@ -1863,6 +1988,100 @@ function openCollection(keepScroll = false) {
   renderList()
   updateSticky()
   updatePlayButtons()
+  if (MOBILE_UI) mArtistRender(view, c)
+}
+
+// ── Página del artista en el celular, como Spotify: Populares (5, con "Ver todas"), Discografía,
+// tus canciones (la lista de siempre), Acerca del artista y "A los fans también les gusta" ──
+const netArtistAlbums = new Map(), netSimilar = new Map(), netPopular = new Map()
+function mArtistBoxes() {
+  let top = $('m-artist'), bottom = $('m-artist-after')
+  if (!top) {
+    top = document.createElement('div'); top.id = 'm-artist'
+    $('col-actions').after(top)
+    bottom = document.createElement('div'); bottom.id = 'm-artist-after'
+    $('song-list').after(bottom)
+    top.addEventListener('click', mArtistClick)
+    bottom.addEventListener('click', mArtistClick)
+  }
+  return [top, bottom]
+}
+let mArt = null   // { key, name, popular }
+function mArtistRender(v, c) {
+  const [top, bottom] = mArtistBoxes()
+  const on = v.name === 'artist' && !!api.netSearch
+  top.hidden = bottom.hidden = !on
+  if (!on) return
+  const name = c.title, key = v.key, mine = c.songs.filter(s => !s.online)
+  const net = netExtra.get('artist:' + key)
+  const local = new Map(allSongs.filter(s => !s.online).map(s => [songKey(s), s]))
+  const seenPop = new Set()
+  const popular = (netPopular.get(key) || []).map(s => local.get(songKey(s)) || songByPath.get(s.path) || s)
+    .filter(s => { const k = songKey(s); if (seenPop.has(k)) return false; seenPop.add(k); return true }).slice(0, 5)
+  mArt = { key, name, popular }
+  // Populares
+  let h = '<h2 class="m-sec">Populares</h2>'
+  if (popular.length) {
+    h += `<ul class="m-sr-list" data-list="popular">${popular.map((s, i) => mSongRow(s, i, i + 1)).join('')}</ul>`
+    h += '<button class="m-more" data-act="all">Ver todas sus canciones</button>'
+  } else h += `<p class="m-sr-msg">${net === 'cargando' || net == null ? 'Buscando sus canciones…' : 'No encontré sus canciones en internet.'}</p>`
+  // Discografía (tuyos + de internet)
+  const g = getGroups()
+  const myAlbums = g.albumList.filter(a => splitArtists(a.artist).some(x => fold(x) === fold(name)))
+  const netAlb = netArtistAlbums.get(key)
+  if (!netAlb) {
+    netArtistAlbums.set(key, 'cargando')
+    api.netAlbums(name).then(res => {
+      netArtistAlbums.set(key, res.filter(a => splitArtists(a.artist).some(x => fold(x) === fold(name))))
+      if (view.name === 'artist' && view.key === key) mArtistRender(view, c)
+    }).catch(() => netArtistAlbums.delete(key))
+  }
+  // primero los álbumes de verdad (tuyos con 3+ canciones y los de internet), luego tus sencillos
+  const big = myAlbums.filter(a => a.songs.length >= 3), singles = myAlbums.filter(a => a.songs.length < 3)
+  const albums = [...big.map(a => ({ local: a })), ...(Array.isArray(netAlb) ? netAlb.filter(a => !myAlbums.some(m => fold(m.name) === fold(a.title))) : []).map(a => ({ net: a })), ...singles.map(a => ({ local: a }))]
+  if (albums.length) {
+    h += '<h2 class="m-sec">Discografía</h2><div class="shelf-row m-shelf" data-list="albums"></div>'
+  }
+  h += mine.length ? `<h2 class="m-sec">Tus canciones</h2>` : ''
+  top.innerHTML = h
+  const row = top.querySelector('[data-list="albums"]')
+  if (row) for (const a of albums) row.appendChild(a.local ? makeCard(a.local) : makeNetAlbumCard(a.net))
+  if (!mine.length) $('col-empty').textContent = ''
+  // Abajo: Acerca del artista y artistas parecidos
+  let b = `<h2 class="m-sec">Acerca del artista</h2><div class="m-about"><div class="m-about-pic"></div><div class="m-about-txt"><b>${esc(name)}</b><span class="m-about-fans"></span><span>${mine.length} ${mine.length === 1 ? 'canción' : 'canciones'} en tu biblioteca</span></div></div>`
+  const sim = netSimilar.get(key)
+  if (sim == null && api.lastfmSimilarArtists) {
+    netSimilar.set(key, 'cargando')
+    api.lastfmSimilarArtists(name).then(list => { netSimilar.set(key, list || []); if (view.name === 'artist' && view.key === key) mArtistRender(view, c) })
+      .catch(() => netSimilar.set(key, []))
+  }
+  if (Array.isArray(sim) && sim.length) {
+    b += '<h2 class="m-sec">A los fans también les gusta</h2><div class="shelf-row m-shelf m-fans">' +
+      sim.slice(0, 10).map(n => `<button class="m-fan" data-artist-go="${esc(n.toLowerCase())}"><div class="m-sr-img round" data-pic="${esc(n)}">${svg(I.person)}</div><span>${esc(n)}</span></button>`).join('') + '</div>'
+  }
+  bottom.innerHTML = b
+  if (api.artistInfo) {
+    api.artistInfo(name).then(info => {
+      if (!info || mArt?.key !== key) return
+      bottom.querySelector('.m-about-pic').innerHTML = info.picture ? `<img src="${esc(info.picture)}" alt="">` : ''
+      if (info.fans) bottom.querySelector('.m-about-fans').textContent = info.fans.toLocaleString('es-MX') + ' fans en Deezer'
+    }).catch(() => {})
+    bottom.querySelectorAll('[data-pic]').forEach(el => api.artistInfo(el.dataset.pic).then(info => {
+      if (info?.picture) el.innerHTML = `<img src="${esc(info.picture)}" alt="" loading="lazy">`
+    }).catch(() => {}))
+  }
+}
+function mArtistClick(e) {
+  const go = e.target.closest('[data-artist-go]')
+  if (go) return navigate({ name: 'artist', key: go.dataset.artistGo })
+  if (e.target.closest('[data-act="all"]')) return navigate({ name: 'artistall', key: mArt.key })
+  const li = e.target.closest('[data-list="popular"] .m-sr')
+  if (!li) return
+  const s = mArt.popular[+li.dataset.i]
+  if (!s) return
+  if (e.target.closest('.m-sr-dl')) { netDownload(s); return }
+  if (e.target.closest('.m-sr-more')) { const r = e.target.closest('.m-sr-more').getBoundingClientRect(); openSongMenu(s, r.left, r.bottom); return }
+  playList(mArt.popular, +li.dataset.i, { key: 'artist:' + mArt.key, title: mArt.name })
 }
 
 // ── Virtual Scroll ────────────────────────────────────────────────────────────
