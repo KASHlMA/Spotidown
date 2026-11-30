@@ -83,3 +83,11 @@ test('fuera versiones con letra, karaoke, slowed u 8D; acentos y mayúsculas no 
   const res = [R('DESPECHÁ (Letra)', 'Rosalía'), R('Despechá', 'ROSALÍA'), R('Despecha Karaoke', 'Karaoke Hits'), R('despecha slowed + reverb', 'x'), R('DESPECHÁ 8D', 'y')]
   assert.deepEqual(rankResults(res, 'despecha').map(s => s.artist), ['ROSALÍA'])
 })
+
+test('fixThumb cambia yt3 por lh3 y deja lo demás', () => {
+  const { fixThumb } = require('../online.js')
+  assert.equal(fixThumb('https://yt3.googleusercontent.com/abc=w544-h544'), 'https://lh3.googleusercontent.com/abc=w544-h544')
+  assert.equal(fixThumb('https://yt3.ggpht.com/abc'), 'https://lh3.googleusercontent.com/abc')
+  assert.equal(fixThumb('https://i.ytimg.com/vi/x/hq.jpg'), 'https://i.ytimg.com/vi/x/hq.jpg')
+  assert.equal(fixThumb(null), null)
+})

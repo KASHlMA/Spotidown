@@ -5,9 +5,13 @@
 ;(function (root) {
   const PREFIX = 'yt:'
 
+  // Las carátulas de YouTube Music vienen de yt3.googleusercontent.com / yt3.ggpht.com, que en algunas
+  // redes no cargan; la misma imagen está en lh3.googleusercontent.com
+  const fixThumb = u => (typeof u === 'string' ? u.replace(/^https?:\/\/(yt3\.googleusercontent\.com|yt3\.ggpht\.com)\//, 'https://lh3.googleusercontent.com/') : u)
+
   function toSong(it) {
     return { path: PREFIX + it.id, id: it.id, title: it.title || '', artist: it.artist || '', album: it.album || '',
-      duration: it.duration || 0, cover: it.thumb || it.cover || null, online: true }
+      duration: it.duration || 0, cover: fixThumb(it.thumb || it.cover) || null, online: true }
   }
   const isOnline = s => !!s && typeof s.path === 'string' && s.path.startsWith(PREFIX)
 
@@ -91,7 +95,7 @@
     }).filter(Boolean).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.s)
   }
 
-  const api = { PREFIX, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics, rankResults }
+  const api = { PREFIX, fixThumb, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics, rankResults }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.Online = api
 })(typeof self !== 'undefined' ? self : this)

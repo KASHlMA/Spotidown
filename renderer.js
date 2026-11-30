@@ -1588,6 +1588,15 @@ async function searchNetAlbums(q, my) {
 // ── Buscar en el celular, como Spotify: chips (Todo, Canciones, Álbumes, Artistas) y una sola lista:
 // el artista primero (si buscaste uno), sus álbumes y las canciones (tuyas y de internet) ──
 const MOBILE_UI = document.documentElement.classList.contains('mobile')
+// Carátulas de internet que la red corta (pasa con las de Google en algunas redes): se vuelven a pedir
+// por la app (/_net_, como el audio); si tampoco, se quita la imagen y queda el ícono
+if (MOBILE_UI) document.addEventListener('error', e => {
+  const img = e.target
+  if (img?.tagName !== 'IMG' || !/^https?:\/\//.test(img.src) || img.src.startsWith(location.origin)) return
+  if (img.dataset.retry) { if (img.parentElement?.classList.contains('m-sr-img')) img.remove(); return }
+  img.dataset.retry = '1'
+  img.src = location.origin + '/_net_?u=' + encodeURIComponent(img.src)
+}, true)
 const DOTS = '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>'
 let msr = null   // { q, m, netSongs, netAlbums, netErr, chip, items }
 function mSearchStart(q, m) {
@@ -1634,7 +1643,7 @@ function mSearchItems() {
                 : [...songs, ...albums]
 }
 function mThumb(src, round) {
-  return `<div class="m-sr-img${round ? ' round' : ''}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : svg(round ? I.person : I.note)}</div>`
+  return `<div class="m-sr-img${round ? ' round' : ''}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : svg(round ? I.person : I.note)}</div>`
 }
 // Fila de canción (búsqueda y página de artista): ✓ rojo si la tienes, ⬇ si es de internet, y ⋮
 function mSongRow(s, i, num) {
@@ -1929,7 +1938,7 @@ function withNetExtra(v, c) {
       }
       let list = Online.rankResults(res, q)
       if (isArtist) list = list.filter(s => splitArtists(s.artist).some(a => fold(a) === fold(c.title)))
-      if (isArtist) netPopular.set(v.key, list.slice(0, 20))   // "Populares": en el orden de YouTube, también las que ya tienes
+      if (isArtist) netPopular.set(v.key, list)   // "Populares": en el orden de YouTube, también las que ya tienes
       list = Online.dedupe(list, allSongs, songKey).map(s => songByPath.get(s.path) || s)   // (dedupe también quita repetidas)
       netExtra.set(k, list)
       if (viewKey(view) === viewKey(v)) openCollection(true)
@@ -2009,9 +2018,13 @@ function mArtistBoxes() {
 let mArt = null   // { key, name, popular }
 function mArtistRender(v, c) {
   const [top, bottom] = mArtistBoxes()
-  const on = v.name === 'artist' && !!api.netSearch
+  const on = (v.name === 'artist' || v.name === 'artistall') && !!api.netSearch
   top.hidden = bottom.hidden = !on
+  // artista: sin los filtros ni el buscador de la lista; "Todas": la lista con el estilo nuevo
+  $('col-scroll').classList.toggle('m-art', on)
+  $('col-scroll').classList.toggle('m-all', on && v.name === 'artistall')
   if (!on) return
+  if (v.name === 'artistall') return mArtistAll(v, c, top, bottom)
   const name = c.title, key = v.key, mine = c.songs.filter(s => !s.online)
   const net = netExtra.get('artist:' + key)
   const local = new Map(allSongs.filter(s => !s.online).map(s => [songKey(s), s]))
@@ -2071,17 +2084,32 @@ function mArtistRender(v, c) {
     }).catch(() => {}))
   }
 }
+// "Ver todas sus canciones": en el orden de YouTube (las que tienes, con la tuya) y luego las demás tuyas
+function mArtistAll(v, c, top, bottom) {
+  const key = v.key, name = c.title
+  const local = new Map(allSongs.filter(s => !s.online).map(s => [songKey(s), s]))
+  const seen = new Set(), all = []
+  const add = s => { const k = songKey(s); if (!seen.has(k)) { seen.add(k); all.push(s) } }
+  ;(netPopular.get(key) || []).forEach(s => add(local.get(songKey(s)) || songByPath.get(s.path) || s))
+  c.songs.filter(s => !s.online).forEach(add)
+  mArt = { key, name, popular: [], all }
+  const waiting = !Array.isArray(netExtra.get('artist:' + key))
+  top.innerHTML = `<ul class="m-sr-list" data-list="all">${all.map((s, i) => mSongRow(s, i)).join('')}</ul>` +
+    (waiting ? '<p class="m-sr-msg">Buscando sus canciones en internet…</p>' : '')
+  bottom.innerHTML = ''
+}
 function mArtistClick(e) {
   const go = e.target.closest('[data-artist-go]')
   if (go) return navigate({ name: 'artist', key: go.dataset.artistGo })
   if (e.target.closest('[data-act="all"]')) return navigate({ name: 'artistall', key: mArt.key })
-  const li = e.target.closest('[data-list="popular"] .m-sr')
+  const li = e.target.closest('[data-list] .m-sr')
   if (!li) return
-  const s = mArt.popular[+li.dataset.i]
+  const list = li.closest('[data-list]').dataset.list === 'all' ? mArt.all : mArt.popular
+  const s = list[+li.dataset.i]
   if (!s) return
   if (e.target.closest('.m-sr-dl')) { netDownload(s); return }
   if (e.target.closest('.m-sr-more')) { const r = e.target.closest('.m-sr-more').getBoundingClientRect(); openSongMenu(s, r.left, r.bottom); return }
-  playList(mArt.popular, +li.dataset.i, { key: 'artist:' + mArt.key, title: mArt.name })
+  playList(list, +li.dataset.i, { key: 'artist:' + mArt.key, title: mArt.name })
 }
 
 // ── Virtual Scroll ────────────────────────────────────────────────────────────
