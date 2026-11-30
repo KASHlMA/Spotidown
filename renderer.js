@@ -2141,10 +2141,10 @@ if (api.onNetProgress) api.onNetProgress(({ id, pct }) => {
   ring?.style.setProperty('--p', pct)
   li.querySelector('.srow-dl')?.remove()
 })
-async function netDownload(song) {
+async function netDownload(song, { quiet = false } = {}) {
   if (!song?.online || netDownloading.has(song.path)) return
   netDownloading.set(song.path, 0)
-  notify(`Descargando ${song.title}…`)
+  if (!quiet) notify(`Descargando ${song.title}…`)
   try {
     const { path } = await api.netDownload(song)
     for (let i = 0; i < 10 && !songByPath.has(path); i++) { await scanLibrary(); if (!songByPath.has(path)) await new Promise(r => setTimeout(r, 1000)) }
@@ -2161,19 +2161,46 @@ async function netDownload(song) {
     filtered = filtered.map(s => (s === song ? local : s))
     if (currentSong === song) { currentSong = local; updateNowPlaying(local) }   // sigue sonando el mismo audio
     netForget(song)
-    notify(`Descargada: ${song.title}`)
+    if (!quiet) notify(`Descargada: ${song.title}`)
+    return true
   } catch (e) {
-    notify(netBotBlock(e) ? NET_BLOCK_MSG : `No se pudo descargar ${song.title}: ${e.message || e}`)
+    if (!quiet) notify(netBotBlock(e) ? NET_BLOCK_MSG : `No se pudo descargar ${song.title}: ${e.message || e}`)
+    if (netBotBlock(e)) throw e   // la descarga automática se detiene
   } finally {
     netDownloading.delete(song.path)
     if (view.name === 'search') searchNet(view.q)
   }
 }
 
+// Las de internet con like se descargan solas (con wifi, una a la vez, sin avisos): así suenan aunque
+// después no haya internet o la red las bloquee. Se apaga en Ajustes
+let netAutoOn = load('netAutoDl', true), netAutoRunning = false, netAutoRetry = 0
+async function netAutoDownload() {
+  if (!netAutoOn || netAutoRunning || !api.netDownload) return
+  if (navigator.connection?.type === 'cellular') return   // con datos no: gasta tu plan
+  netAutoRunning = true
+  let done = 0, failed = 0
+  try {
+    for (const p of [...likedPaths].filter(p => p.startsWith(Online.PREFIX))) {
+      const s = songByPath.get(p)
+      if (!s?.online || !netAutoOn) continue
+      if (await netDownload(s, { quiet: true })) done++
+      else failed++
+    }
+  } catch { failed++ }   // YouTube bloqueó la conexión
+  finally {
+    netAutoRunning = false
+    if (failed) { clearTimeout(netAutoRetry); netAutoRetry = setTimeout(netAutoDownload, 120000) }   // otra vez en 2 min
+    if (done) notify(done === 1 ? 'Se descargó 1 canción que te gusta' : `Se descargaron ${done} canciones que te gustan`)
+  }
+}
+setTimeout(netAutoDownload, 20000)   // al abrir la app (ya con la biblioteca cargada)
+window.addEventListener('online', () => setTimeout(netAutoDownload, 5000))
+
 function toggleLike(song) {
   if (!song) return
   if (likedPaths.has(song.path)) likedPaths.delete(song.path)
-  else { likedPaths.add(song.path); netKeep(song) }   // una de internet con like se queda en tu biblioteca
+  else { likedPaths.add(song.path); netKeep(song); if (song.online) setTimeout(netAutoDownload, 1500) }   // una de internet con like se queda en tu biblioteca (y se descarga sola)
   save('liked', [...likedPaths])
   updateLikeButtons()
   if (view.name === 'liked') openCollection(true)
@@ -4933,6 +4960,8 @@ function openSettings() {
   $('mix-on').checked = mixOn
   $('net-save-row').hidden = !api.netStream
   $('net-save').checked = load('netQuality', 'normal') === 'ahorro'
+  $('net-auto-row').hidden = !api.netDownload
+  $('net-auto').checked = netAutoOn
   $('lfm-msg').className = $('gem-msg').className = 'modal-msg'
   $('lfm-key').value = $('gem-key').value = ''
   $('settings-adv').open = false
@@ -4970,6 +4999,7 @@ async function saveSettings() {
 
 $('btn-settings').addEventListener('click', openSettings)
 $('net-save').addEventListener('change', e => save('netQuality', e.target.checked ? 'ahorro' : 'normal'))
+$('net-auto').addEventListener('change', e => { netAutoOn = e.target.checked; save('netAutoDl', netAutoOn); if (netAutoOn) netAutoDownload() })
 $('mix-on').addEventListener('change', e => {
   mixOn = e.target.checked
   save('mixOn', mixOn)
