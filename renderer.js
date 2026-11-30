@@ -4859,6 +4859,8 @@ function drawSpectrum() {
     spectrumRafId = null
     return
   }
+  // escondido (en el celular no se muestra): no se dibuja en cada cuadro, sólo se revisa cada segundo
+  if (!canvas.offsetWidth) { spectrumRafId = setTimeout(() => { spectrumRafId = null; drawSpectrum() }, 1000); return }
   spectrumRafId = requestAnimationFrame(drawSpectrum)
 
   const W = canvas.offsetWidth
