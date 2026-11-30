@@ -9,6 +9,8 @@
   let sessions = null
 
   function loadScript(src) {
+    // dentro de un Worker (mix-worker.js) no hay página: se carga directo
+    if (typeof document === 'undefined') { try { importScripts(src); return Promise.resolve() } catch (e) { return Promise.reject(new Error('no cargó ' + src)) } }
     return new Promise((ok, bad) => {
       const s = document.createElement('script')
       s.src = src; s.onload = ok; s.onerror = () => bad(new Error('no cargó ' + src))

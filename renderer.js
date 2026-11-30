@@ -713,6 +713,26 @@ async function decodeMono(bytes, sr) {
   for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < x.length; i++) x[i] += d[i] / b.numberOfChannels }
   return x
 }
+// El cálculo pesado va en un hilo aparte (mix-worker.js) para que la interfaz no se trabe; si el
+// Worker no arranca, se hace aquí como antes
+let mixWorker = null, mixWorkerSeq = 0
+const mixWorkerJobs = new Map()
+try {
+  mixWorker = new Worker('mix-worker.js')
+  mixWorker.onmessage = ({ data }) => { const j = mixWorkerJobs.get(data.id); if (j) { mixWorkerJobs.delete(data.id); j(data) } }
+  mixWorker.onerror = e => { console.warn('Mezclas: el hilo de análisis falló', e.message); mixWorker = null; for (const j of mixWorkerJobs.values()) j({ err: 'worker' }); mixWorkerJobs.clear() }
+} catch { mixWorker = null }
+async function decodeChans(bytes, sr) {
+  const b = await new OfflineAudioContext(1, 1, sr).decodeAudioData(bytes)
+  return Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c).slice())
+}
+function inWorker(kind, chans, sr) {
+  return new Promise((ok, bad) => {
+    const id = ++mixWorkerSeq
+    mixWorkerJobs.set(id, d => d.ok ? ok(d.ok) : bad(Object.assign(new Error(d.err), { voxBroken: d.voxBroken })))
+    mixWorker.postMessage({ id, kind, chans, sr }, chans.map(c => c.buffer))
+  })
+}
 async function analyzeForMix(song) {
   await mixReady
   let rec = mixFeat[song.path]
@@ -720,12 +740,20 @@ async function analyzeForMix(song) {
     if (rec && rec.mtime === song.mtime && (rec.voice || voxBroken)) return mixWrap(rec)
     const bytes = await api.fileBytes(song.path)
     if (!rec || rec.mtime !== song.mtime) {
-      const x = await decodeMono(bytes.slice(0), MixAnalysis.SR)
-      rec = { mtime: song.mtime, rhythm: MixAnalysis.analyzeRhythm(x, MixAnalysis.SR), key: { camelot: MixAnalysis.detectKey(x, MixAnalysis.SR).camelot } }
+      if (mixWorker) {
+        const r = await inWorker('rhythm', await decodeChans(bytes.slice(0), MixAnalysis.SR), MixAnalysis.SR)
+        rec = { mtime: song.mtime, ...r }
+      } else {
+        const x = await decodeMono(bytes.slice(0), MixAnalysis.SR)
+        rec = { mtime: song.mtime, rhythm: MixAnalysis.analyzeRhythm(x, MixAnalysis.SR), key: { camelot: MixAnalysis.detectKey(x, MixAnalysis.SR).camelot } }
+      }
     }
     // Dónde cantan: sólo el primer y el último minuto (es lo que importa para mezclar). Si el modelo
     // no carga se deja de intentar; si falla con una canción, sólo esa se queda sin datos de voz
-    if (!voxBroken) {
+    if (!voxBroken && mixWorker) {
+      try { rec.voice = await inWorker('voice', await decodeChans(bytes.slice(0), Mel.SR), Mel.SR) }
+      catch (e) { if (e.voxBroken) voxBroken = true; console.warn('Mezclas: sin datos de voz para', song.title, e.message) }
+    } else if (!voxBroken) {
       try { await Vox.load() } catch (e) { voxBroken = true; console.warn('Mezclas: el modelo de voz no cargó', e.message) }
       if (!voxBroken) try {
         const y = await decodeMono(bytes.slice(0), Mel.SR), dur = y.length / Mel.SR
@@ -3595,6 +3623,7 @@ function duck(on) {
 
 const djAudio = $('dj-voice')
 // onNearEnd: se llama cuando a la voz le falta ~1.5 s (ahí entra la música nueva)
+let speakAbort = null   // calla lo que Nat esté diciendo (archivo o voz del celular)
 function speak(text, file, onNearEnd, { keepDuck = false } = {}) {
   return new Promise(resolve => {
     let done = false, near = false
@@ -3614,6 +3643,7 @@ function speak(text, file, onNearEnd, { keepDuck = false } = {}) {
       resolve()
     }
     const guard = setTimeout(finish, 45000)
+    speakAbort = () => { djAudio.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel(); finish() }
     dj.speaking = true
     duck(true)
     if (audioCtx.state === 'suspended') audioCtx.resume()
@@ -3872,10 +3902,10 @@ async function netRelatedOf(s) {
   const hit = (await api.netSearch(`${splitArtists(s.artist)[0] || ''} ${cleanTitle(s.title)}`))[0]
   return hit ? api.netRelated(hit.id) : []
 }
-async function addDiscoveries(block) {
+async function addDiscoveries(block, ms = 5000) {
   if (!block || !api.netRelated || block.songs.length < 3) return block
   try {
-    const found = await withTimeout(Promise.all(block.songs.slice(1, 3).map(s => netRelatedOf(s).catch(() => []))), 5000)
+    const found = await withTimeout(Promise.all(block.songs.slice(1, 3).map(s => netRelatedOf(s).catch(() => []))), ms)
     const inBlock = new Set(block.songs.map(songKey))
     const fresh = Online.dedupe(found.flat(), allSongs, songKey).filter(s => !dj.used.has(songKey(s)) && !inBlock.has(songKey(s)))
     const n = Math.min(fresh.length, Math.random() < 0.5 ? 1 : 2)
@@ -4118,11 +4148,12 @@ let djAckLog = []   // las últimas que dijo, para no repetirlas seguido
 // espera. La música se queda bajita entre las dos. Regresa la promesa para el "after" de djPlay.
 async function coverWith(kind) {
   dj.voiceWaiting = false
+  const act = djAction
   const ack = await cachedAck(kind)
-  if (!ack) return undefined
+  if (!ack || act !== djAction) return undefined
   return (async () => {
     await speak(ack.text, ack.file, undefined, { keepDuck: true })
-    if (dj.voiceWaiting) return   // la respuesta ya llegó: entra pegadita
+    if (dj.voiceWaiting || act !== djAction) return   // la respuesta ya llegó: entra pegadita
     const w = await cachedAck('wait')
     if (w && !dj.voiceWaiting) await speak(w.text, w.file, undefined, { keepDuck: true })
   })()
@@ -4130,8 +4161,8 @@ async function coverWith(kind) {
 
 async function cachedAck(kind) {
   if (!dj.ai) return null
-  const ready = []
-  for (const t of DJ_ACKS[kind]) if (await api.djCached(t)) ready.push(t)
+  const have = await Promise.all(DJ_ACKS[kind].map(t => api.djCached(t).catch(() => false)))
+  const ready = DJ_ACKS[kind].filter((t, i) => have[i])
   if (!ready.length) return null
   const fresh = ready.filter(t => !djAckLog.includes(t))
   const pool = fresh.length ? fresh : ready
@@ -4244,8 +4275,16 @@ function djPrepare(ahead = 0) {
 // la última canción) se hace en cuanto termina: antes se ignoraba y parecía que no respondía.
 // Sólo se guarda el último (varios clics no piden bloques de más).
 let djChanging = false, djQueued = null
-async function djChange(fn) {
-  if (djChanging) { djQueued = fn; return }
+// Lo que pides tú (cambiar vibra, siguiente) no espera a que Nat termine de hablar: se calla y lo hace
+let djAction = 0
+function djInterrupt() {
+  djAction++
+  djTurn++
+  activeStream?.cancel(); activeStream = null
+  const a = speakAbort; speakAbort = null; a?.()
+}
+async function djChange(fn, { interrupt = false } = {}) {
+  if (djChanging) { djQueued = fn; if (interrupt) djInterrupt(); return }
   djChanging = true
   try { await fn() } finally { djChanging = false }
   const q = djQueued
@@ -4301,9 +4340,10 @@ function djNextBlock() {
       return
     }
     if (dj.next) { const { block, line, file } = dj.next; await djPlay(block, { line, file }); return }
+    const ack = coverWith('next')
     const block = await continueBlock()
     if (!block) return
-    await djPlay(block, undefined, await coverWith('next'))
+    await djPlay(block, undefined, await ack)
   })
 }
 
@@ -4311,15 +4351,21 @@ function djNextBlock() {
 function djSwitch(from = 'botón de la app') {
   dj.switches = (dj.switches || 0) + 1
   api.djChatLog('Evento', 'Cambiar vibra: ' + from)
+  dj.thinking = true   // se ve al instante que te hizo caso
+  renderDjPanel()
   return djChange(async () => {
+    const act = djAction
     dropOldPrep()
     const alt = dj.alt
     dj.alt = null
     if (alt && alt.block.vibe.key !== dj.vibe?.key) { await djPlay(alt.block, { line: alt.line, file: alt.file }); return }
-    const block = await addDiscoveries(newBlock('switch', dj.vibe ? [dj.vibe.key] : []))
-    if (!block) return
-    await djPlay(block, undefined, await coverWith('switch'))
-  })
+    // "¡Va, cambiamos!" suena mientras busca las de internet (máx. 2 s; antes eran 5 s callada)
+    const ack = coverWith('switch')
+    const block = await addDiscoveries(newBlock('switch', dj.vibe ? [dj.vibe.key] : []), 2000)
+    if (act !== djAction) return
+    if (!block) { dj.thinking = false; renderDjPanel(); return }
+    await djPlay(block, undefined, await ack)
+  }, { interrupt: true })
 }
 
 // ── Peticiones al DJ ("ponme algo pa la peda pero sin reggaetón") ─────────────
