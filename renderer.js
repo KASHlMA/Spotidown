@@ -2163,7 +2163,7 @@ async function netDownload(song) {
     netForget(song)
     notify(`Descargada: ${song.title}`)
   } catch (e) {
-    notify(`No se pudo descargar ${song.title}: ${e.message || e}`)
+    notify(netBotBlock(e) ? NET_BLOCK_MSG : `No se pudo descargar ${song.title}: ${e.message || e}`)
   } finally {
     netDownloading.delete(song.path)
     if (view.name === 'search') searchNet(view.q)
@@ -2314,7 +2314,7 @@ async function playOnline(song, resumeAt = 0) {
     if (song === currentSong) $('bar-song-artist').innerHTML = artistLinks(song.artist)
   } catch (e) {
     if (my !== netLoad || song !== currentSong || e?.name === 'AbortError') return
-    netFailed(song)
+    netFailed(song, e)
   }
 }
 // El enlace de la siguiente (si es de internet) se pide en cuanto empieza la actual: al darle
@@ -2334,8 +2334,23 @@ function netPrefetchNext() {
 }
 audio.addEventListener('playing', netPrefetchNext)
 
-function netFailed(song) {
+// YouTube a veces bloquea la conexión ("confirma que no eres un bot"), casi siempre por una VPN: no
+// sirve reintentar. Se avisa (una vez cada 2 min) y se sigue con la siguiente canción descargada
+const netBotBlock = e => /not a bot|LOGIN_REQUIRED|confirm (that )?you/i.test(String(e?.message || e || ''))
+const NET_BLOCK_MSG = 'YouTube está bloqueando tu conexión (¿tienes VPN prendida?). Para escuchar o descargar de internet apágala o excluye a Spotidown de la VPN.'
+let netBlockNoticeAt = 0
+function netBlocked(song) {
+  netRetry = null
+  if (Date.now() - netBlockNoticeAt > 120000) { netBlockNoticeAt = Date.now(); notify(NET_BLOCK_MSG) }
+  // la siguiente que no sea de internet (así no se salta una por una todas las de internet)
+  const next = upcoming(200).find(i => !filtered[i]?.online)
+  if (next != null) loadAndPlay(next)
+  else { audio.pause(); if (song === currentSong) $('bar-song-artist').innerHTML = artistLinks(song.artist) }
+}
+
+function netFailed(song, err) {
   if (song !== currentSong) return
+  if (netBotBlock(err)) { netBlocked(song); return }
   netStreamCache.delete(song.id)   // el enlace guardado pudo caducar: el reintento pide uno nuevo
   // primera falla: se anota dónde iba y desde cuándo; luego reintentos cada 3 s
   if (!netRetry || netRetry.path !== song.path) netRetry = { path: song.path, at: audio.currentTime || 0, since: Date.now() }
