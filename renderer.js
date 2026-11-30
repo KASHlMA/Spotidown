@@ -3897,11 +3897,30 @@ async function djPlay(block, prepared, after) {
 // ── Nat con internet: en cada bloque 1–2 canciones que no tienes, parecidas (las "relacionadas" de
 // YouTube Music de canciones del bloque). Nunca abren el bloque; máx. 5 s (si no, sólo lo tuyo)
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('tardó')), ms))])
+// Canciones nuevas parecidas a `s`: las que Last.fm dice que la gente escucha junto con ella, buscadas
+// en YouTube Music como canciones. (Antes eran las "relacionadas" del video de YouTube, que traen de
+// todo: el DJ llegó a meter "8 Minutes of Rowan Atkinson" en un bloque de electrónica.) Sin Last.fm,
+// sólo relacionadas de artistas que ya tienes y que duren como canción.
 async function netRelatedOf(s) {
-  if (s.online) return api.netRelated(s.id)
-  const hit = (await api.netSearch(`${splitArtists(s.artist)[0] || ''} ${cleanTitle(s.title)}`))[0]
-  return hit ? api.netRelated(hit.id) : []
+  const q = lfm.ready ? lookupOf(s) : null
+  const sim = q ? await api.lastfmSimilar(q).catch(() => null) : null
+  const cands = (sim?.tracks || []).filter(([a, t]) => a && t && !findSong(t, a)).slice(0, 15)
+  if (cands.length) {
+    const pick = []
+    while (pick.length < 3 && cands.length) pick.push(cands.splice(Math.floor(Math.random() * cands.length), 1)[0])
+    const found = await Promise.all(pick.map(([a, t]) => api.netSearch(`${a} ${t}`).then(res => {
+      const hit = Online.rankResults(res, `${a} ${t}`)[0]
+      return hit && splitArtists(hit.artist).some(x => fold(x) === fold(a) || fold(x).includes(fold(a))) && isSongLike(hit) ? hit : null
+    }).catch(() => null)))
+    return found.filter(Boolean)
+  }
+  const seed = s.online ? s : (await api.netSearch(`${splitArtists(s.artist)[0] || ''} ${cleanTitle(s.title)}`))[0]
+  if (!seed) return []
+  const mine = new Set(allSongs.flatMap(x => splitArtists(x.artist)).map(fold))
+  return (await api.netRelated(seed.id)).filter(x => isSongLike(x) && splitArtists(x.artist).some(a => mine.has(fold(a))))
 }
+// que dure como canción y no sea karaoke, letra, 8D…
+const isSongLike = x => (!x.duration || (x.duration >= 90 && x.duration <= 480)) && !Online.isJunk(x.title)
 // Si no llegan a tiempo (cada búsqueda tarda ~3 s, más con VPN), el bloque arranca con lo tuyo y
 // las de internet se meten a la fila en cuanto llegan (antes, al cambiar vibra casi nunca entraban)
 async function addDiscoveries(block, ms = 5000) {
