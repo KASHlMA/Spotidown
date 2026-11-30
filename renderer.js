@@ -3902,18 +3902,42 @@ async function netRelatedOf(s) {
   const hit = (await api.netSearch(`${splitArtists(s.artist)[0] || ''} ${cleanTitle(s.title)}`))[0]
   return hit ? api.netRelated(hit.id) : []
 }
+// Si no llegan a tiempo (cada búsqueda tarda ~3 s, más con VPN), el bloque arranca con lo tuyo y
+// las de internet se meten a la fila en cuanto llegan (antes, al cambiar vibra casi nunca entraban)
 async function addDiscoveries(block, ms = 5000) {
   if (!block || !api.netRelated || block.songs.length < 3) return block
-  try {
-    const found = await withTimeout(Promise.all(block.songs.slice(1, 3).map(s => netRelatedOf(s).catch(() => []))), ms)
+  const pickFrom = found => {
     const inBlock = new Set(block.songs.map(songKey))
-    const fresh = Online.dedupe(found.flat(), allSongs, songKey).filter(s => !dj.used.has(songKey(s)) && !inBlock.has(songKey(s)))
-    const n = Math.min(fresh.length, Math.random() < 0.5 ? 1 : 2)
-    for (let i = 0; i < n; i++) {
-      const d = { ...fresh.splice(Math.floor(Math.random() * Math.min(5, fresh.length)), 1)[0], discovery: true }
-      block.songs.splice(1 + Math.floor(Math.random() * Math.min(3, block.songs.length - 1)) + 1, 0, d)
-    }
-  } catch {}   // sin conexión o lento: el bloque se queda con lo tuyo
+    const fresh = Online.dedupe(found.flat(), allSongs, songKey)
+      .filter(s => !Online.isJunk(s.title) && !dj.used.has(songKey(s)) && !inBlock.has(songKey(s)))
+    const n = Math.min(fresh.length, Math.random() < 0.5 ? 1 : 2), out = []
+    for (let i = 0; i < n; i++) out.push({ ...fresh.splice(Math.floor(Math.random() * Math.min(5, fresh.length)), 1)[0], discovery: true })
+    return out
+  }
+  const search = Promise.all(block.songs.slice(1, 3).map(s => netRelatedOf(s).catch(() => [])))
+  try {
+    const found = await withTimeout(search, ms)
+    for (const d of pickFrom(found)) block.songs.splice(1 + Math.floor(Math.random() * Math.min(3, block.songs.length - 1)) + 1, 0, d)
+  } catch {
+    // tarde: a la fila del bloque cuando lleguen (si sigue sonando ese bloque)
+    withTimeout(search, 20000).then(found => {
+      if (!dj.on) return
+      const playing = playContext === DJ_CTX && block.songs.some(s => filtered.includes(s))
+      if (!playing) {   // el bloque todavía no suena (preparado de antemano): van en el bloque
+        for (const d of pickFrom(found)) block.songs.splice(2 + Math.floor(Math.random() * Math.max(1, block.songs.length - 2)), 0, d)
+        return
+      }
+      if (shuffle) return
+      for (const d of pickFrom(found)) {
+        dj.used.add(songKey(d))
+        const left = filtered.length - currentIdx - 1
+        if (left < 2) break   // ya casi se acaba el bloque
+        filtered.splice(currentIdx + 2 + Math.floor(Math.random() * Math.min(2, left - 1)), 0, d)
+      }
+      if (rightMode === 'queue') renderQueue()
+      else if (rightMode === 'np') renderNpNext()
+    }).catch(() => {})
+  }
   return block
 }
 

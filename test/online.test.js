@@ -91,3 +91,13 @@ test('fixThumb cambia yt3 por lh3 y deja lo demás', () => {
   assert.equal(fixThumb('https://i.ytimg.com/vi/x/hq.jpg'), 'https://i.ytimg.com/vi/x/hq.jpg')
   assert.equal(fixThumb(null), null)
 })
+
+test('las relacionadas con nombre de video quedan como canción', () => {
+  const s = Online.toSong({ id: 'q', title: 'Queen – Bohemian Rhapsody (Official Video Remastered)', artist: 'Queen Official' })
+  assert.equal(s.title, 'Bohemian Rhapsody')
+  assert.equal(s.artist, 'Queen')
+  assert.equal(Online.toSong({ id: 'b', title: 'blackbear - hot girl bummer [Low Budget Video]', artist: 'blackbear' }).title, 'hot girl bummer')
+  assert.equal(Online.toSong({ id: 't', title: 'Tusa - Remix', artist: 'KAROL G' }).title, 'Tusa - Remix')
+  assert.equal(Online.toSong({ id: 'v', title: 'Un Suspiro (En Vivo)', artist: 'Peso Pluma' }).title, 'Un Suspiro (En Vivo)')
+  assert.equal(Online.toSong({ id: 'e', title: 'Ella Baila Sola', artist: 'Eslabon Armado - Topic' }).artist, 'Eslabon Armado')
+})

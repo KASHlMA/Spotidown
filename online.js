@@ -9,8 +9,22 @@
   // redes no cargan; la misma imagen está en lh3.googleusercontent.com
   const fixThumb = u => (typeof u === 'string' ? u.replace(/^https?:\/\/(yt3\.googleusercontent\.com|yt3\.ggpht\.com)\//, 'https://lh3.googleusercontent.com/') : u)
 
+  // Las "relacionadas" de YouTube traen videos: "Queen – Bohemian Rhapsody (Official Video Remastered)"
+  // de "Queen Official". Se dejan como canción: "Bohemian Rhapsody" de "Queen"
+  const VIDEO_TAG = /\s*[([][^)\]]*\b(official|video|audio|lyrics?|letra|visuali[sz]er|videoclip|clip oficial|en vivo oficial)\b[^)\]]*[)\]]/gi
+  function cleanArtist(a) {
+    return String(a || '').replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').replace(/\s+(Official|Oficial)$/i, '').trim()
+  }
+  function cleanVideoTitle(t, artist) {
+    let x = String(t || '').replace(VIDEO_TAG, '').replace(/\s*\|\s*.*$/, '').trim()
+    const m = x.match(/^(.+?)\s+[-–—]\s+(.+)$/)
+    if (m && artist && fold(m[1]).includes(fold(artist).split(' ')[0])) x = m[2].trim()
+    return x || String(t || '')
+  }
+
   function toSong(it) {
-    return { path: PREFIX + it.id, id: it.id, title: it.title || '', artist: it.artist || '', album: it.album || '',
+    const artist = cleanArtist(it.artist)
+    return { path: PREFIX + it.id, id: it.id, title: cleanVideoTitle(it.title, artist), artist, album: it.album || '',
       duration: it.duration || 0, cover: fixThumb(it.thumb || it.cover) || null, online: true }
   }
   const isOnline = s => !!s && typeof s.path === 'string' && s.path.startsWith(PREFIX)
@@ -73,7 +87,8 @@
   }
 
   // ── Ordenar lo que regresa YouTube Music (traía canciones de otros artistas y covers revueltos) ──
-  const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  function fold(s) { return foldS(s) }
+  const foldS = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9ñ]+/g, ' ').trim()
   const words = s => fold(s).split(' ').filter(w => w.length >= 2)
   // versiones que no son la canción: con letra, karaoke, aceleradas/lentas, 8D
@@ -95,7 +110,7 @@
     }).filter(Boolean).sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.s)
   }
 
-  const api = { PREFIX, fixThumb, toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics, rankResults }
+  const api = { PREFIX, fixThumb, cleanArtist, cleanVideoTitle, isJunk: t => JUNK.test(fold(t)), toSong, isOnline, dedupe, addToCatalog, removeFromCatalog, migratePath, pickLyrics, cleanLyrics, rankResults }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.Online = api
 })(typeof self !== 'undefined' ? self : this)
