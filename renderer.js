@@ -1626,10 +1626,26 @@ if (MOBILE_UI) document.addEventListener('error', e => {
     log.push({ at: Date.now(), title: currentSong?.title, src: String(img.src).slice(0, 200), err: 'img ' + (img.closest('[id]')?.id || '') })
     localStorage.setItem('cover-log', JSON.stringify(log.slice(-30)))
   } catch {}
-  if (img?.tagName !== 'IMG' || !/^https?:\/\//.test(img.src) || img.src.startsWith(location.origin)) return
-  if (img.dataset.retry) { if (img.parentElement?.classList.contains('m-sr-img')) img.remove(); return }
+  if (img?.tagName !== 'IMG' || !/^https?:\/\//.test(img.src)) return
+  if (img.src.startsWith(location.origin) && !img.dataset.retry) return   // (de la app: sólo si ya era el reintento)
+  if (img.dataset.retry) {
+    if (img.parentElement?.classList.contains('m-sr-img')) { img.remove(); return }
+    // tampoco por la app (la red se atoró un momento): se esconde la imagen rota y se vuelve a
+    // intentar en 15 s, hasta 3 veces (antes se quedaba el ícono de imagen rota)
+    const tries = +(img.dataset.tries || 0)
+    img.style.visibility = 'hidden'
+    if (tries < 3) setTimeout(() => {
+      if (!img.isConnected) return
+      img.dataset.tries = tries + 1
+      delete img.dataset.retry
+      img.style.visibility = ''
+      img.src = img.dataset.orig
+    }, 15000)
+    return
+  }
   img.dataset.retry = '1'
-  img.src = location.origin + '/_net_?u=' + encodeURIComponent(img.src)
+  img.dataset.orig = img.dataset.orig || img.src
+  img.src = location.origin + '/_net_?u=' + encodeURIComponent(img.dataset.orig)
 }, true)
 const DOTS = '<circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>'
 let msr = null   // { q, m, netSongs, netAlbums, netErr, chip, items }
