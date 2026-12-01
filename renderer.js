@@ -3843,10 +3843,16 @@ async function speakLive(text, onNearEnd, after, turn = djTurn) {
   const t0 = Date.now()
   // Google a veces manda el texto pero no el audio: se intenta otra vez (con dos intentos a la
   // vez) hasta ~12 s; si no, Dalia (o la voz del celular), que ya está lista
+  // tope real de 12 s para que empiece a hablar (antes sólo se revisaba entre intentos y uno atorado
+  // duraba hasta 45 s)
   let r
-  do r = await raceVoice(text, player)
+  const deadline = ms => new Promise(res => setTimeout(() => res({ error: 'tardó' }), ms))
+  let rv
+  do { rv = raceVoice(text, player); r = await Promise.race([rv, deadline(Math.max(500, 12000 - (Date.now() - t0)))]) }
   while (activeStream === player && !player.started() && r.error && !r.partial &&
-         r.error !== 'invalid-key' && Date.now() - t0 < 12000)
+         r.error !== 'invalid-key' && r.error !== 'tardó' && Date.now() - t0 < 12000)
+  // empezó a hablar justo al llegar al tope: se espera a que Google termine de mandar la frase
+  if (r.error === 'tardó' && player.started()) r = await rv
   if (activeStream !== player) return   // se detuvo el DJ mientras hablaba
   activeStream = null
   if (player.started()) {
@@ -4042,6 +4048,7 @@ let userName    = load('userName', '')
 let welcomed = false
 async function djStart() {
   if (!allSongs.length) return
+  const turn0 = djTurn   // si mientras arranca le pides algo, lo tuyo manda
   dj.recent = []
   dj.played = new Set()
   dj.used = new Set()
@@ -4056,6 +4063,7 @@ async function djStart() {
   if (!block) { djSay('Todavía estoy conociendo tu música. Dame un ratito a que termine de clasificarla.'); return }
   const g0 = block.vibe.key.split('+')[0]
   save('djStarts', [g0, ...load('djStarts', []).filter(k => k !== g0)].slice(0, 3))
+  if (djTurn !== turn0) return
   if (rightMode !== 'dj') setRight('dj')
   const after = greet ? speak(greet.text, greet.file) : undefined
   await djPlay(block, ready && { line: ready.line, file: ready.file }, after)
@@ -4607,6 +4615,7 @@ async function poolFromPlan(plan) {
 async function djAsk(text) {
   text = text.trim()
   if (!text) return
+  if (!dj.on) { dj.recent = []; dj.played = new Set(); dj.used = new Set(); welcomed = true }   // lo prende tu petición
   djTurn++
   activeStream?.cancel()
   activeStream = null
