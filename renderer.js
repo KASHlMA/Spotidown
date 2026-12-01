@@ -1620,6 +1620,12 @@ const MOBILE_UI = document.documentElement.classList.contains('mobile')
 // por la app (/_net_, como el audio); si tampoco, se quita la imagen y queda el ícono
 if (MOBILE_UI) document.addEventListener('error', e => {
   const img = e.target
+  // carátula de lo que suena que no cargó: se anota (cover-log) para revisarlo
+  if (img?.tagName === 'IMG' && img.closest('#np-cover, #bar-cover')) try {
+    const log = JSON.parse(localStorage.getItem('cover-log') || '[]')
+    log.push({ at: Date.now(), title: currentSong?.title, src: String(img.src).slice(0, 200), err: 'img ' + (img.closest('[id]')?.id || '') })
+    localStorage.setItem('cover-log', JSON.stringify(log.slice(-30)))
+  } catch {}
   if (img?.tagName !== 'IMG' || !/^https?:\/\//.test(img.src) || img.src.startsWith(location.origin)) return
   if (img.dataset.retry) { if (img.parentElement?.classList.contains('m-sr-img')) img.remove(); return }
   img.dataset.retry = '1'
@@ -2738,16 +2744,35 @@ $('np-switch').addEventListener('click', () => {
 // Si en 20 s el video no arrancó (YouTube lo bloquea, p. ej. con VPN), se quita: el reproductor de
 // YouTube seguía trabajando escondido y gastaba batería
 let canvasGiveUp = 0
+// Al volver a la app: si la canción cambió mientras estaba escondida, el video se carga ahora (escondido
+// YouTube no lo arrancaba y se quedaba sin video hasta que salías y entrabas a la canción)
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && canvasState.pendingTry) { canvasState.pendingTry = false; canvasTry(); return }
   if (!canvasState.frame) return
+  canvasState.tick = Date.now()
   canvasCmd(document.hidden ? 'pauseVideo' : 'playVideo')
 })
+// Vigilante: si el video dejó de avanzar (Android lo congela al salir de la app, o se atoró la red), se
+// quita y vuelve la carátula, y se vuelve a cargar. Antes se quedaba el hueco en blanco: ni video ni
+// carátula ("como si no existiera")
+setInterval(() => {
+  if (!canvasState.frame || document.hidden || !canvasBox.classList.contains('on')) return
+  if (Date.now() - (canvasState.tick || 0) > 6000) { canvasState.stalls = (canvasState.stalls || 0) + 1; canvasHide(); if (canvasState.stalls <= 3) canvasTry() }
+}, 2000)
 function canvasTry() {
   canvasClear()
   clearTimeout(canvasGiveUp)
+  if (document.hidden) { canvasState.pendingTry = true; return }
+  // Si en 20 s no arrancó: se quita, pero los videos encontrados se guardan y se reintenta en un rato
+  // (antes se borraban y ya no salía hasta volver a entrar a la canción)
   canvasGiveUp = setTimeout(() => {
-    if (canvasState.frame && !canvasBox.classList.contains('on') && !document.hidden) { canvasClear(); canvasState.ids = []; canvasBtn() }
+    if (!canvasState.frame || canvasBox.classList.contains('on') || document.hidden) return
+    const song = canvasState.song
+    canvasClear()
+    canvasState.retries = (canvasState.retries || 0) + 1
+    if (canvasState.retries <= 2) setTimeout(() => { if (canvasState.song === song && !canvasState.frame && !canvasState.userOff) canvasTry() }, 30000)
   }, 20000)
+  canvasState.tick = Date.now()
   const id = canvasState.ids[canvasState.i]
   if (!id) { canvasState.ids = []; canvasBtn(); return }   // ninguno se dejó poner
   const f = document.createElement('iframe')
@@ -2767,6 +2792,8 @@ async function updateCanvas() {
   if (canvasState.song === song) return
   canvasState.song = song
   canvasState.ids = []
+  canvasState.retries = canvasState.stalls = 0
+  canvasState.pendingTry = false
   canvasClear()
   const ids = await api.ytVideos(splitArtists(song.artist)[0] || song.artist || '', cleanTitle(song.title), /en vivo|live/i.test(song.title))
   if (canvasState.song !== song || !ids?.length) return
@@ -2787,6 +2814,7 @@ window.addEventListener('message', e => {
   // Antes de llegar al final se regresa al inicio del pedazo (al terminar, YouTube enseña
   // sugerencias y botones)
   const t = m.info?.currentTime
+  if (typeof t === 'number' && t !== canvasState.lastT) { canvasState.lastT = t; canvasState.tick = Date.now() }   // (va avanzando)
   if (typeof t === 'number' && t >= CANVAS_AT + CANVAS_LEN) canvasCmd('seekTo', [CANVAS_AT, true])
   const st = m.event === 'onStateChange' ? m.info : m.info?.playerState
   if (st === 0) { canvasCmd('seekTo', [CANVAS_AT, true]); canvasCmd('playVideo') }
@@ -4193,13 +4221,15 @@ async function coverWith(kind) {
   dj.voiceWaiting = false
   const act = djAction
   const ack = await cachedAck(kind)
-  if (!ack || act !== djAction) return undefined
-  return (async () => {
+  if (!ack || act !== djAction) return {}
+  // (se regresa dentro de un objeto: si se regresara la promesa tal cual, `await coverWith()` esperaba
+  // a que Nat terminara de decir la frase y hasta entonces empezaba a pensar la respuesta: ~6 s más)
+  return { after: (async () => {
     await speak(ack.text, ack.file, undefined, { keepDuck: true })
     if (dj.voiceWaiting || act !== djAction) return   // la respuesta ya llegó: entra pegadita
     const w = await cachedAck('wait')
     if (w && !dj.voiceWaiting) await speak(w.text, w.file, undefined, { keepDuck: true })
-  })()
+  })() }
 }
 
 async function cachedAck(kind) {
@@ -4369,7 +4399,7 @@ function djNextBlock() {
       dj.prepWip = null
       const keep = line && (!block.hora || block.hora === clockText(Date.now()))
       if (!keep) { block.ahead = 0; block.timed = block.hora = undefined }
-      await djPlay(block, keep ? { line } : undefined, await coverWith('next'))
+      await djPlay(block, keep ? { line } : undefined, (await coverWith('next')).after)
       return
     }
     // La hora ya no cuadra (te brincaste canciones): mismas rolas con la frase sin hora (ya
@@ -4379,14 +4409,14 @@ function djNextBlock() {
       dj.next = null
       block.ahead = 0
       block.timed = block.hora = undefined
-      await djPlay(block, plain || undefined, plain ? undefined : await coverWith('next'))
+      await djPlay(block, plain || undefined, plain ? undefined : (await coverWith('next')).after)
       return
     }
     if (dj.next) { const { block, line, file } = dj.next; await djPlay(block, { line, file }); return }
     const ack = coverWith('next')
     const block = await continueBlock()
     if (!block) return
-    await djPlay(block, undefined, await ack)
+    await djPlay(block, undefined, (await ack).after)
   })
 }
 
@@ -4407,7 +4437,7 @@ function djSwitch(from = 'botón de la app') {
     const block = await addDiscoveries(newBlock('switch', dj.vibe ? [dj.vibe.key] : []), 2000)
     if (act !== djAction) return
     if (!block) { dj.thinking = false; renderDjPanel(); return }
-    await djPlay(block, undefined, await ack)
+    await djPlay(block, undefined, (await ack).after)
   }, { interrupt: true })
 }
 
@@ -4571,7 +4601,7 @@ async function djAsk(text) {
   dj.thinking = true
   renderDjPanel()
   // Mientras arma la respuesta dice algo corto ya grabado ("¡Sale! Ahorita te lo busco")
-  const after = await coverWith('ask')
+  const { after } = await coverWith('ask')
   let plan = null
   if (dj.ai) {
     const r = await api.djThink(
@@ -4612,6 +4642,16 @@ async function djAsk(text) {
   let pool = await poolFromPlan(plan)
   // Después de las pedidas, rolas que suenan parecido (si no pidió también un estilo)
   if (wanted.length && pool.length < 5) pool = await similarSongs(wanted[0])
+  // De una canción de internet (o rara) Last.fm a veces sólo encuentra 3–4 parecidas en tu música, y el
+  // bloque salía igual cada vez que la pedías: se completan con parecidas de internet (al azar entre
+  // las de Last.fm) y con las parecidas a la primera de esas
+  if (wanted.length && pool.length < 12) {
+    const [net, more] = await Promise.all([
+      api.netSearch ? withTimeout(netRelatedOf(wanted[0]), 5000).catch(() => []) : [],
+      pool.length ? similarSongs(pool[Math.floor(Math.random() * Math.min(3, pool.length))]).catch(() => []) : [],
+    ])
+    pool = [...pool, ...net.map(s => songByPath.get(s.path) || s), ...more]
+  }
   dj.thinking = false
   // Si aun así no encontró nada, algo con buena vibra de tu música (nunca "no encontré")
   if (!wanted.length && pool.length < 3) {
